@@ -31,8 +31,8 @@ sys.path.insert(0, HERE)
 from test_focus import _chromium  # noqa: E402  (sets its own socket; overridden below)
 
 CHROME = _chromium()                           # found under the REAL home
-SOCKET = "mlsterm-accounts-test"
-os.environ["MTS_TMUX_SOCKET"] = SOCKET
+import testenv  # noqa: E402
+SOCKET = testenv.isolate("accounts")         # never the live -L mlsterm
 TMP = tempfile.mkdtemp(prefix="mts-accounts-")
 REAL_HOME = os.environ["HOME"]
 os.environ["HOME"] = TMP                       # every ~ below is the scratch one
@@ -160,6 +160,7 @@ echo "FAKE-CLAUDE dir=${CLAUDE_CONFIG_DIR:-main} args=$*"
 
             print("\nADD AN ACCOUNT FROM SETTINGS")
             page.click("#btnSettings")
+            page.click("#setNav button[data-pane='accounts']")   # its own section now
             page.wait_for_selector("#setAccounts .row")
             rows = page.eval_on_selector_all("#setAccounts .rname", "ns => ns.map(n => n.textContent)")
             check(rows[:2] == ["ML  (main)", "DT"], "Settings lists ML (main) and DT")
@@ -188,6 +189,7 @@ echo "FAKE-CLAUDE dir=${CLAUDE_CONFIG_DIR:-main} args=$*"
             print("\nRENAME AND REMOVE")
             st.rename_account("acme", "Acme Ltd")
             page.click("#btnSettings")
+            page.click("#setNav button[data-pane='accounts']")   # its own section now
             page.wait_for_function(
                 "() => [...document.querySelectorAll('#setAccounts .rname')]"
                 ".some(n => n.textContent === 'Acme Ltd')", timeout=10000)
@@ -217,4 +219,4 @@ echo "FAKE-CLAUDE dir=${CLAUDE_CONFIG_DIR:-main} args=$*"
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    testenv.exit(main())

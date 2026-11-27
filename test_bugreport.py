@@ -28,6 +28,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import testenv  # noqa: E402
+testenv.isolate("bugreport")
 passed = failed = 0
 # 1x1 transparent PNG
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
@@ -62,6 +64,35 @@ def start_desk(port, folder):
         except Exception:
             time.sleep(0.1)
     raise RuntimeError("bug desk did not start")
+
+
+class _OkFalseDesk:
+    """A desk that reads every report and answers 200 {"ok": false}."""
+    def __init__(self, port):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        outer = self
+        self.hits, self.bodies = 0, []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                outer.hits += 1
+                outer.bodies.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode())
+                body = b'{"ok": false, "error": "no"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
 
 
 def reports(folder):
@@ -125,6 +156,29 @@ def main():
         accepted = sum(1 for x in results if x.get("ok") and not x.get("queued"))
         check(accepted == 9, "one sender gets 10 an hour, the rest wait (%d accepted)" % accepted)
         check(br.pending() == 3, "and the extra ones wait in the outbox instead of being lost")
+
+        print("\nA DESK THAT SAYS 200 BUT ok:false")
+        desk.terminate(); desk.wait()
+        for f in glob.glob(os.path.join(br.outbox_dir(), "*.json")):
+            os.remove(f)
+        nope = _OkFalseDesk(port)
+        try:
+            br._queue(br.build({"text": "turned down"}))
+            counts = []
+            for _ in range(5):
+                br.flush_outbox()
+                counts.append(br.pending())
+            check(counts == [1, 1, 0, 0, 0],
+                  "it is tried %d times, then no more (pending after each flush: %s)"
+                  % (br.OK_FALSE_TRIES, counts))
+            kept = glob.glob(os.path.join(br.outbox_dir(), "failed", "*.json"))
+            check(len(kept) == 1 and json.load(open(kept[0]))["text"] == "turned down",
+                  "and it is kept in outbox/failed/, not thrown away")
+            check(nope.hits == br.OK_FALSE_TRIES and all("_refused" not in b for b in nope.bodies),
+                  "posted exactly %d times (%d), never with the outbox's own count in it"
+                  % (br.OK_FALSE_TRIES, nope.hits))
+        finally:
+            nope.stop()
     finally:
         desk.terminate()
         shutil.rmtree(work, ignore_errors=True)

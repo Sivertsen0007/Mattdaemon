@@ -25,8 +25,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 tmp = tempfile.mkdtemp(prefix="mts-stale-")
+import testenv  # noqa: E402
+SOCKET = testenv.isolate("stale")            # never the live -L mlsterm
 os.environ["MTS_CONFIG"] = os.path.join(tmp, "mts-config.json")
-os.environ["MTS_TMUX_SOCKET"] = "mtd-staletest-%d" % os.getpid()
 import server  # noqa: E402
 
 passed = failed = 0
@@ -41,7 +42,7 @@ def check(cond, label):
 tm = server._import_manager()
 if not tm._tmux_available():
     print("SKIP: no tmux")
-    sys.exit(0)
+    testenv.exit(0)
 SID = "staletest"
 tm._tmux("new-session", "-d", "-s", tm._sname(SID), "-x", "120", "-y", "40",
          "sh -c 'while :; do date; seq 1 300; done'")
@@ -52,7 +53,8 @@ threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
 s = socket.create_connection(("127.0.0.1", port))
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
-s.sendall(("GET /api/terminal/stream-multi?sids=%s HTTP/1.1\r\nHost: x\r\n\r\n" % SID).encode())
+s.sendall(("GET /api/terminal/stream-multi?sids=%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n"
+           % (SID, port)).encode())
 f = s.makefile("rb")
 
 
@@ -106,8 +108,15 @@ try:
 finally:
     s.close()
     httpd.shutdown()
-    tm._tmux("kill-server")
+    # The server and its socket file both go, and the scratch folder with
+    # them: a run must leave nothing in /tmp/tmux-<uid> or $TMPDIR.
+    testenv.kill_socket(SOCKET)
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
 
+sock_file = os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", "tmux-%d" % os.getuid(), SOCKET)
+check(not os.path.exists(sock_file), "its tmux socket file is removed")
+check(not os.path.exists(tmp), "and so is its scratch folder")
 print("\nAll %d checks passed." % passed if not failed
       else "\n%d of %d checks FAILED." % (failed, passed + failed))
-sys.exit(1 if failed else 0)
+testenv.exit(1 if failed else 0)

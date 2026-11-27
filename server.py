@@ -31,14 +31,18 @@ Stdlib only. Requires tmux on PATH (terminal_manager talks to it).
 """
 
 import argparse
+import base64
 import json
 import os
 import queue
 import re
+import shlex
+import socket
 import subprocess
 import sys
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -155,11 +159,58 @@ def _load_vps_config(cli_url=None, cli_token=None):
     VPS_BASE = (base or "").rstrip("/")
     VPS_TOKEN = token or ""
     VPS_PATH_MAP = dict(path_map) if isinstance(path_map, dict) else {}
+    _box_cache.update(at=0.0, answer=None)     # another box, another version
     return VPS_BASE, VPS_TOKEN
 
 
 def _vps_enabled():
     return bool(VPS_BASE and VPS_TOKEN)
+
+
+_box_cache = {"at": 0.0, "answer": None}
+_BOX_TTL = 300.0
+
+
+def box_version():
+    """What engine version the box says it runs, for Settings > About.
+
+    Read-only GETs, cached for five minutes. The box may not report a version
+    at all (its dashboard has no such endpoint today): that is "not reported",
+    never a guess. A box that does not answer is "unknown"."""
+    if not _vps_enabled():
+        return {"ok": True, "configured": False}
+    now = time.time()
+    if _box_cache["answer"] and now - _box_cache["at"] < _BOX_TTL:
+        return _box_cache["answer"]
+    reached = False
+    version = None
+    for path in ("/api/version", "/api/terminal/health"):
+        status, raw, fail = _vps_call("GET", path, timeout=4)
+        if fail:
+            continue
+        reached = True              # it answered, maybe just not with a version
+        if not 200 <= status < 300:
+            continue
+        data = _json_or_none(raw)
+        if isinstance(data, dict):
+            v = data.get("version") or data.get("engineVersion")
+            if isinstance(v, str) and updater.parse_version(v):
+                version = v.lstrip("v")
+                break
+    if version:
+        ans = {"ok": True, "configured": True, "state": "reported", "version": version}
+    elif reached:
+        ans = {"ok": True, "configured": True, "state": "not reported", "version": None}
+    else:
+        ans = {"ok": True, "configured": True, "state": "unknown", "version": None}
+    _box_cache.update(at=now, answer=ans)
+    return ans
+
+
+def _names():
+    """terminal_manager, for its name cleaning, imported if nothing has yet
+    (the setup selftest drives /start before anything else loads it)."""
+    return terminal_manager if terminal_manager is not None else _import_manager()
 
 
 def _split_sid(sid):
@@ -180,40 +231,240 @@ def _vps_headers():
             "User-Agent": "Mattdaemon/1.0 (macOS)"}
 
 
-def _vps_get_bytes(path, timeout=None):
-    """GET raw bytes from the box (not JSON). None on any failure."""
+# ── The hop to the box: kept-alive connections ────────────────────────────
+# Every call to the box used to be a fresh urllib request, and urllib sends
+# "Connection: close": a new TCP connection and a new TLS handshake through the
+# Cloudflare tunnel for every keystroke, scroll and poll. Measured from this
+# Mac that is 45 ms of TCP and 108 ms of TLS on top of the 88 ms the request
+# itself takes on a warm connection (p50 238 ms against 88). So calls share a
+# small pool of kept-alive HTTP(S) connections instead.
+#
+# The edge keeps the Mac's connection alive whatever the box does (the box's
+# own server is HTTP/1.0 and closes each one, but that is the edge's business),
+# so the saving is real on the tunnel even though the box never reuses a
+# socket itself.
+#
+# Thread-safe: a connection is used by one call at a time, taken from the idle
+# list and given back after its response has been read in full. A kept-alive
+# connection the far end has quietly closed fails on first use; that one call
+# is retried once on a fresh connection, which is what every HTTP client does,
+# because the request cannot have been read. Anything else is the caller's to
+# judge (see _vps_call).
+import http.client  # noqa: E402
+import socket  # noqa: E402
+import select  # noqa: E402
+
+_STALE_ERRORS = (http.client.RemoteDisconnected, http.client.CannotSendRequest,
+                 http.client.BadStatusLine, BrokenPipeError, ConnectionResetError,
+                 ConnectionAbortedError)
+
+
+class _ConnectFailed(Exception):
+    """The connection (TCP or TLS) could not be made: nothing was sent."""
+
+
+class _BoxPool:
+    MAX_IDLE = 16         # bounded: room for a warm connection per session in a
+                          # full Focus wall and pop-outs (about 12), no more
+    IDLE_S = 45.0         # idle longer than this and the edge may have dropped it
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._idle = []   # [(key, conn, last used)], warmest last
+        self.opened = 0
+        self.reused = 0
+
+    @staticmethod
+    def _key(base):
+        u = urlparse(base)
+        scheme = (u.scheme or "http").lower()
+        return (scheme, u.hostname or "", u.port or (443 if scheme == "https" else 80),
+                (u.path or "").rstrip("/"))
+
+    def clear(self):
+        with self._lock:
+            idle, self._idle = self._idle, []
+        for _, conn, _ in idle:
+            conn.close()
+
+    def stats(self):
+        with self._lock:
+            return {"opened": self.opened, "reused": self.reused, "idle": len(self._idle)}
+
+    def _take(self, key):
+        now = time.time()
+        drop = []
+        conn = None
+        with self._lock:
+            while self._idle:
+                k, c, used = self._idle.pop()
+                if k == key and now - used < self.IDLE_S and c.sock is not None \
+                        and not self._closed_by_peer(c):
+                    conn = c
+                    self.reused += 1
+                    break
+                drop.append(c)
+        for c in drop:
+            c.close()
+        return conn
+
+    @staticmethod
+    def _closed_by_peer(conn):
+        """An idle kept-alive connection the far end has closed: it is readable
+        (EOF, or junk that no request asked for). Caught here, before a request
+        is written to it, so it never has to be retried after the fact."""
+        try:
+            ready, _, _ = select.select([conn.sock], [], [], 0)
+            return bool(ready)
+        except (OSError, ValueError):
+            return True
+
+    def _new(self, key, timeout):
+        scheme, host, port, _ = key
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=timeout)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        with self._lock:
+            self.opened += 1
+        return conn
+
+    def give(self, key, conn):
+        with self._lock:
+            if len(self._idle) < self.MAX_IDLE:
+                self._idle.append((key, conn, time.time()))
+                return
+        conn.close()
+
+    def open(self, method, path, body=None, headers=None, timeout=6.0, fresh=False,
+             idempotent=None):
+        """Send a request; returns (key, conn, response) with the body unread.
+
+        A reused connection that fails is tried once more on a fresh one only
+        when that cannot do anything twice: the request never got written, or
+        it is idempotent (a GET, or a call the box deduplicates). A POST whose
+        request went out may have been acted on: its failure is the caller's."""
+        if idempotent is None:
+            idempotent = method == "GET"
+        key = self._key(VPS_BASE)
+        for attempt in (0, 1):
+            conn = None if (fresh or attempt) else self._take(key)
+            reused = conn is not None
+            if conn is None:
+                conn = self._new(key, timeout)
+            if conn.sock is None:
+                try:
+                    conn.connect()
+                except Exception as e:
+                    conn.close()
+                    raise _ConnectFailed(str(e) or e.__class__.__name__)
+            sent = False
+            try:
+                conn.timeout = timeout
+                conn.sock.settimeout(timeout)
+                conn.request(method, key[3] + path, body=body, headers=headers or {})
+                sent = True
+                # Kept before getresponse(): an answer marked "will close" (any
+                # HTTP/1.0 one, the box's own, or Connection: close, the edge's
+                # for a stream) makes http.client close the connection, which
+                # sets conn.sock to None while the response goes on reading
+                # the same socket. A stream needs it to set its read timeout
+                # and to be aborted (see _vps_open_stream / _BoxStream).
+                conn.md_sock = conn.sock
+                return key, conn, conn.getresponse()
+            except _STALE_ERRORS:
+                conn.close()
+                if reused and (not sent or idempotent):
+                    continue
+                raise
+            except Exception:
+                conn.close()
+                raise
+
+    def request(self, method, path, body=None, headers=None, timeout=6.0, idempotent=None):
+        """(status, body bytes). Raises on a transport failure."""
+        key, conn, resp = self.open(method, path, body, headers, timeout,
+                                    idempotent=idempotent)
+        try:
+            data = resp.read()
+        except Exception:
+            conn.close()
+            raise
+        if resp.will_close:
+            conn.close()
+        else:
+            self.give(key, conn)
+        return resp.status, data
+
+
+_box_pool = _BoxPool()
+
+
+def _vps_call(method, path, body=None, timeout=None, idempotent=None):
+    """One request to the box. Returns (status, raw body, failure).
+
+    failure is None when the box (or the edge in front of it) answered,
+    "unreachable" when no connection could be made (refused, no route, a name
+    that does not resolve, a failed handshake: nothing was sent), "timeout"
+    when it did not answer in time and "lost" when the connection broke after
+    the request went out - in those two the box may or may not have acted."""
+    headers = dict(_vps_headers())
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
     try:
-        req = urllib.request.Request(VPS_BASE + path, headers=_vps_headers())
-        with urllib.request.urlopen(req, timeout=timeout or VPS_TIMEOUT) as r:
-            return r.read()
+        status, raw = _box_pool.request(method, path, data, headers,
+                                        timeout or VPS_TIMEOUT, idempotent=idempotent)
+        return status, raw, None
+    except _ConnectFailed as e:
+        return 0, str(e).encode(), "unreachable"
+    except socket.timeout as e:
+        return 0, str(e).encode(), "timeout"
+    except Exception as e:
+        return 0, (str(e) or e.__class__.__name__).encode(), "lost"
+
+
+def _json_or_none(raw):
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
     except Exception:
         return None
+
+
+def _vps_get_bytes(path, timeout=None):
+    """GET raw bytes from the box (not JSON). None on any failure."""
+    status, raw, fail = _vps_call("GET", path, timeout=timeout)
+    return raw if not fail and 200 <= status < 300 else None
 
 
 def _vps_get(path):
     """GET json from the box. Returns the decoded dict, or None on any failure -
     the caller degrades to local-only rather than erroring the whole request."""
-    try:
-        req = urllib.request.Request(VPS_BASE + path, headers=_vps_headers())
-        with urllib.request.urlopen(req, timeout=VPS_TIMEOUT) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
-    except Exception:
-        return None
+    status, raw, fail = _vps_call("GET", path)
+    return _json_or_none(raw) if not fail and 200 <= status < 300 else None
+
+
+def _vps_get_full(path, timeout=None):
+    """(status, decoded dict or None) for a GET. Status 0 = no answer at all,
+    so "the box said 404" and "the box is unreachable" stay apart."""
+    status, raw, fail = _vps_call("GET", path, timeout=timeout)
+    if fail:
+        return 0, None
+    res = _json_or_none(raw) if 200 <= status < 300 else None
+    return status, res
 
 
 def _vps_post(path, body, timeout=None):
     """POST json to the box, return the decoded dict (or an error dict)."""
-    try:
-        data = json.dumps(body).encode()
-        req = urllib.request.Request(
-            VPS_BASE + path, data=data, method="POST",
-            headers={**_vps_headers(), "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout or VPS_TIMEOUT) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        return {"ok": False, "error": "vps http %s" % e.code}
-    except Exception as e:
-        return {"ok": False, "error": "vps unreachable: %s" % e}
+    status, raw, fail = _vps_call("POST", path, body, timeout)
+    if fail:
+        return {"ok": False, "error": "vps unreachable: %s" % raw.decode("utf-8", "replace"),
+                "failure": fail}
+    if not 200 <= status < 300:
+        return {"ok": False, "error": "vps http %s" % status, "status": status}
+    res = _json_or_none(raw)
+    return res if isinstance(res, dict) else {"ok": False, "error": "vps sent no JSON"}
 
 
 def _vps_post_full(path, body, timeout=None):
@@ -225,20 +476,13 @@ def _vps_post_full(path, body, timeout=None):
     client knows to ask again with force. Losing it turns a refusal you can
     recover from into a dead end that just says "vps http 409".
     """
-    try:
-        data = json.dumps(body).encode()
-        req = urllib.request.Request(
-            VPS_BASE + path, data=data, method="POST",
-            headers={**_vps_headers(), "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout or VPS_TIMEOUT) as r:
-            return r.status, json.loads(r.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read().decode("utf-8", "replace"))
-        except Exception:
-            return e.code, {"ok": False, "error": "vps http %s" % e.code}
-    except Exception as e:
-        return 0, {"ok": False, "error": "vps unreachable: %s" % e}
+    status, raw, fail = _vps_call("POST", path, body, timeout)
+    if fail:
+        return 0, {"ok": False, "error": "vps unreachable: %s" % raw.decode("utf-8", "replace")}
+    res = _json_or_none(raw)
+    if not isinstance(res, dict):
+        res = {"ok": False, "error": "vps http %s" % status}
+    return status, res
 
 
 _vps_agents_cache = (0.0, frozenset())
@@ -269,6 +513,11 @@ def _vps_start(name=None, autostart=False, agent=None):
     `agent` goes over as-is: the box runs the same registry this side does, and
     it answers for a name it does not know rather than starting the wrong agent.
     """
+    # Cleaned here too: the box may be one without the cleaning of its own.
+    try:
+        name = _names().clean_name(name)
+    except _names().BadName as e:
+        return {"ok": False, "error": str(e)}
     res = _vps_post("/api/terminal/start",
                     {"name": name, "autostart": autostart, "agent": agent})
     if res and res.get("ok") and res.get("session"):
@@ -279,9 +528,54 @@ def _vps_start(name=None, autostart=False, agent=None):
     return res
 
 
+class _BoxStream:
+    """A box SSE response being read: iterate it for lines, close() when done.
+
+    abort() may be called from ANOTHER thread to unblock one stuck reading it:
+    it shuts the socket down, so the blocked read returns at once instead of
+    waiting out its 45 s timeout. That is how a relay thread lets go the moment
+    the window it was feeding has gone."""
+
+    def __init__(self, conn, resp, sock=None):
+        self.conn = conn
+        self.resp = resp
+        # The socket the response reads. NOT conn.sock: http.client sets that
+        # to None as soon as an answer is marked "will close", which a stream
+        # through the edge (Connection: close) or straight from the box
+        # (HTTP/1.0) always is - and abort() used to find None and do nothing.
+        self.sock = sock if sock is not None else conn.sock
+        self.aborted = False
+
+    def __iter__(self):
+        return iter(self.resp)
+
+    def abort(self):
+        self.aborted = True
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def close(self):
+        try:
+            self.resp.close()
+        except Exception:
+            pass
+        self.conn.close()
+
+
+# A box stream's read timeout. The box pings every 15 s (BOX_PING_S), so this
+# is three missed pings: never reached on a healthy idle stream, short enough
+# that a dead one (a Mac that slept) is let go and re-opened promptly.
+BOX_PING_S = 15.0
+STREAM_READ_S = 45.0
+
+
 def _vps_open_stream(real_id):
-    """Open the box's SSE stream for a session; returns the live response object
-    (the caller pumps it) or None.
+    """Open the box's SSE stream for a session; returns a _BoxStream (the
+    caller pumps it) or None.
 
     The read timeout is the only thing that unblocks this socket when the box
     becomes unreachable without closing the connection - which is exactly what a
@@ -290,13 +584,35 @@ def _vps_open_stream(real_id):
     missed pings: long enough never to fire on a healthy idle stream, short
     enough that the relay dies and the frontend reconnects promptly. It used to
     be 120s, which left a woken Mac staring at a frozen terminal for two
-    minutes."""
+    minutes.
+
+    It takes a warm connection from the pool when there is one (no new TLS
+    handshake for a reopen) and never gives it back: a stream ends its
+    connection. Connecting gets VPS_TIMEOUT, not the 45 s.
+
+    An empty id is refused here: the box answers a stream with no sid by
+    STARTING a session, and a reconnect loop would start one per retry."""
+    if not real_id:
+        return None
     try:
-        url = VPS_BASE + "/api/terminal/stream?sid=" + urllib.request.quote(real_id)
-        req = urllib.request.Request(url, headers=_vps_headers())
-        return urllib.request.urlopen(req, timeout=45)
+        _, conn, resp = _box_pool.open(
+            "GET", "/api/terminal/stream?sid=" + urllib.request.quote(real_id),
+            headers=_vps_headers(), timeout=VPS_TIMEOUT)
     except Exception:
         return None
+    if resp.status != 200:
+        conn.close()
+        return None
+    # On the socket the response really reads (see _BoxPool.open): conn.sock
+    # is None by now for every stream answer marked "will close", and with the
+    # 45 s skipped the stream kept the 6 s request timeout. The box pings
+    # every 15 s, so every idle vps: pane timed out, re-attached and replayed
+    # its whole screen about every 6.5 s.
+    sock = getattr(conn, "md_sock", None) or conn.sock
+    if sock is not None:
+        sock.settimeout(STREAM_READ_S)
+    _box_reconnected()
+    return _BoxStream(conn, resp, sock)
 
 
 # How long a vps: pane keeps trying to reach the box before it gives up and says
@@ -312,7 +628,7 @@ _RELAY_PATIENCE = 90.0
 STALE_OUTPUT_S = 2.5
 
 
-def _session_event_source(sid):
+def _session_event_source(sid, stop=None, hold=None):
     """One session's events as dicts, wherever the shell actually lives.
 
     A local session comes straight from terminal_manager. A vps: one is relayed
@@ -321,6 +637,11 @@ def _session_event_source(sid):
     and interleave them. The box's own `session` event carries a box-local id
     that would be wrong here, so it is dropped: the caller knows which sid it
     asked for.
+
+    `stop` (an Event) ends a vps: relay between attempts and `hold` (a dict)
+    is told the upstream being read, as hold["up"], so the merged stream can
+    abort() it when its window goes: neither a reconnect loop nor a blocked
+    read then outlives the client.
     """
     host, real = _split_sid(sid)
     if host != "vps":
@@ -329,6 +650,9 @@ def _session_event_source(sid):
 
     if not _vps_enabled():
         yield {"type": "error", "error": "vps not configured"}
+        return
+    if not real:
+        yield {"type": "error", "error": "no session id"}
         return
 
     # The relay reconnects itself, the way the local path re-attaches a dead
@@ -345,11 +669,20 @@ def _session_event_source(sid):
     # The patience is measured from the last event that actually arrived, not
     # from the start: a box that is answering keeps its pane for as long as it
     # keeps answering, and one that has genuinely gone releases it.
+    if not real:
+        yield {"type": "error", "error": "no such session"}
+        return
+    stop = stop or threading.Event()
+    hold = hold if hold is not None else {}
     deadline = time.time() + _RELAY_PATIENCE
     delay = 0.5
-    while True:
+    while not stop.is_set():
         upstream = _vps_open_stream(real)
         if upstream is not None:
+            hold["up"] = upstream
+            if stop.is_set():
+                upstream.close()
+                return
             delay = 0.5
             try:
                 for raw in upstream:  # HTTPResponse yields one SSE line at a time
@@ -363,6 +696,9 @@ def _session_event_source(sid):
                     kind = event.get("type")
                     if kind == "session":
                         continue
+                    _vps_track(sid, event)
+                    if kind == "exit":
+                        _vps_forget(sid)
                     yield event
                     if kind == "exit":
                         return   # the shell is gone; there is nothing to re-open
@@ -370,14 +706,15 @@ def _session_event_source(sid):
             except Exception:
                 pass  # a dead relay is a dropped connection, not a dead app
             finally:
-                try:
-                    upstream.close()
-                except Exception:
-                    pass
+                hold.pop("up", None)
+                upstream.close()
+        if stop.is_set():
+            return
         if time.time() >= deadline:
             yield {"type": "error", "error": "vps stream lost"}
             return
-        time.sleep(delay)
+        if stop.wait(delay):
+            return
         delay = min(delay * 2, 5.0)
 
 
@@ -394,7 +731,7 @@ def _session_event_source(sid):
 # So a background thread asks the box on its own clock and leaves the answer
 # here. Requests read this and return at local speed, always.
 _vps_snap = {"ts": 0.0, "sessions": [], "states": {}, "needs": {},
-             "plans": {}, "files": {}}
+             "plans": {}, "files": {}, "boot": ""}
 _vps_snap_lock = threading.Lock()
 _VPS_REFRESH = 3.0     # how often the poller asks the box
 _VPS_STALE = 25.0      # older than this and we stop calling the box online
@@ -416,7 +753,40 @@ def _vps_snapshot():
     return snap
 
 
+# The write-through below and the poller race. The poller fetches the box's
+# listing with no lock held (it is a network hop), then replaces the snapshot
+# wholesale, so a session created or closed in between was undone by an
+# answer the box gave BEFORE it: a new pane vanished and a closed one came
+# back. Every add or drop therefore bumps a generation and is kept in
+# _vps_ops; a poll notes the generation it started at, and when it lands,
+# every op newer than that is applied again on top of its (older) answer.
+# Ops a poll started after are already in the box's answer and are dropped.
+_vps_gen = 0
+_vps_ops = []          # [(gen, "add"|"drop"|"rename", row | sid | (sid, name), at)]
+_VPS_OP_KEEP = 120.0   # an op no poll has confirmed this long is let go
+
+
+def _vps_apply_ops(rows, since_gen):
+    """rows with every write-through newer than since_gen applied on top."""
+    rows = list(rows)
+    for gen, op, what, _at in _vps_ops:
+        if gen <= since_gen:
+            continue
+        if op == "add":
+            if not any(r.get("id") == what.get("id") for r in rows):
+                rows.append(dict(what))
+        elif op == "rename":
+            sid, name = what
+            rows = [dict(r, name=name) if r.get("id") == sid else r for r in rows]
+        else:
+            rows = [r for r in rows if r.get("id") != what]
+    return rows
+
+
 def _vps_poll_once():
+    asked = time.time()
+    with _vps_snap_lock:
+        started_gen = _vps_gen
     sessions = _vps_get("/api/terminal/sessions")
     if not (sessions and sessions.get("ok")):
         return   # leave the last good snapshot alone; it ages out on its own
@@ -430,11 +800,24 @@ def _vps_poll_once():
         rows.append(s)
     pre = lambda d: {SID_VPS_PREFIX + k: v for k, v in (d or {}).items()}
     with _vps_snap_lock:
+        now = time.time()
+        rows = _vps_apply_ops(rows, started_gen)
+        _vps_ops[:] = [o for o in _vps_ops
+                       if o[0] > started_gen and now - o[3] < _VPS_OP_KEEP]
         _vps_snap.update({
-            "ts": time.time(), "sessions": rows,
+            "ts": now, "sessions": rows,
+            # The box's boot id: a reboot fast enough never to look "offline"
+            # still shows as a new value here.
+            "boot": str(sessions.get("boot") or ""),
             "states": pre(states.get("states")), "needs": pre(states.get("needs")),
             "plans": pre(states.get("plans")), "files": pre(states.get("files")),
         })
+    # What the Mac kept for sessions that have gone (closed on the box, or
+    # from the dashboard) goes with them.
+    _vps_prune([r["id"] for r in rows], asked)
+    # Keep the worktree answer warm (the page polls it), so its list never
+    # waits. /repos is only asked when the create form opens.
+    _vps_cached_get("/api/terminal/worktrees", wait=False)
 
 
 def _vps_snap_add(rows):
@@ -448,10 +831,14 @@ def _vps_snap_add(rows):
     hung. The answer to the create is the fresher fact, so it goes straight in
     rather than waiting to be discovered.
     """
+    global _vps_gen
     fresh = [dict(r) for r in (rows or []) if r.get("id")]
     if not fresh:
         return
     with _vps_snap_lock:
+        for r in fresh:
+            _vps_gen += 1
+            _vps_ops.append((_vps_gen, "add", dict(r), time.time()))
         have = {s.get("id") for s in _vps_snap["sessions"]}
         _vps_snap["sessions"] = _vps_snap["sessions"] + [
             r for r in fresh if r.get("id") not in have]
@@ -466,12 +853,32 @@ def _vps_snap_drop(sids):
     The same blind window as _vps_snap_add, in reverse: a shell you closed
     stayed in the list, with a live-looking dot, until the next poll.
     """
+    global _vps_gen
     gone = {s for s in (sids or []) if s}
     if not gone:
         return
     with _vps_snap_lock:
+        for sid in gone:
+            _vps_gen += 1
+            _vps_ops.append((_vps_gen, "drop", sid, time.time()))
         _vps_snap["sessions"] = [s for s in _vps_snap["sessions"]
                                  if s.get("id") not in gone]
+
+
+def _vps_snap_rename(sid, name):
+    """A box session renamed through here shows its new name at once.
+
+    Without it the page's refresh right after the rename read the snapshot
+    (or a poll already in flight) with the OLD name and drew it back, until
+    the next poll up to 8 s later."""
+    global _vps_gen
+    if not sid or not isinstance(name, str):
+        return
+    with _vps_snap_lock:
+        _vps_gen += 1
+        _vps_ops.append((_vps_gen, "rename", (sid, name), time.time()))
+        _vps_snap["sessions"] = [dict(r, name=name) if r.get("id") == sid else r
+                                 for r in _vps_snap["sessions"]]
 
 
 def _start_vps_poller():
@@ -495,6 +902,62 @@ _WT_TIMEOUTS = {
 }
 
 
+# /worktrees and /repos used to call the box on the request path (a 6 s timeout
+# each), so a slow or half-up box held the page's worktree list and the
+# create form for seconds. They are served from a small cache instead: an
+# answer is always what the box last said, refreshed in the background once
+# it is _VPS_CACHE_FRESH old. Only the very first ask waits, and only for
+# _VPS_CACHE_FIRST_WAIT; after that the request never waits on the box. A
+# write that changes what the box would say (a worktree created or removed)
+# drops the entry, so the page's refresh right after it sees the new state.
+_VPS_CACHE_FRESH = 5.0
+_VPS_CACHE_FIRST_WAIT = 1.5
+_vps_cache = {}                # path -> {"ts", "res", "busy", "gen", "ev"}
+_vps_cache_lock = threading.Lock()
+_VPS_PENDING = object()        # nothing heard yet: the box is being asked
+
+
+def _vps_cached_get(path, wait=True):
+    """The box's last answer for `path` (or _VPS_PENDING), never waiting long.
+    wait=False only starts a refresh when one is due (the poller primes)."""
+    with _vps_cache_lock:
+        ent = _vps_cache.setdefault(path, {"ts": 0.0, "res": None, "busy": False,
+                                           "gen": 0, "ev": None})
+        if not ent["busy"] and time.time() - ent["ts"] > _VPS_CACHE_FRESH:
+            ent["busy"] = True
+            ev = ent["ev"] = threading.Event()
+            gen = ent["gen"]
+
+            def fetch():
+                res = None
+                try:
+                    res = _vps_get(path)
+                finally:
+                    with _vps_cache_lock:
+                        if ent["gen"] == gen:
+                            ent.update({"ts": time.time(), "res": res, "busy": False})
+                    ev.set()
+            threading.Thread(target=fetch, daemon=True, name="mts-vps-cache").start()
+        have, ev = ent["ts"] > 0, ent["ev"]
+    if not wait:
+        return None
+    if not have and ev is not None:
+        ev.wait(_VPS_CACHE_FIRST_WAIT)
+    with _vps_cache_lock:
+        return ent["res"] if ent["ts"] > 0 else _VPS_PENDING
+
+
+def _vps_cache_drop(*paths):
+    """Forget the box's answers for `paths`: the next ask fetches afresh, and a
+    fetch already in flight (which may predate the change) is not kept."""
+    with _vps_cache_lock:
+        for path in paths:
+            ent = _vps_cache.get(path)
+            if ent:
+                ent["gen"] += 1
+                ent.update({"ts": 0.0, "busy": False})
+
+
 def _merged_repos():
     """What each machine can cut a worktree from.
 
@@ -510,8 +973,10 @@ def _merged_repos():
     vps_online = bool(_vps_enabled() and online)
     hosts["vps"] = {"repos": [], "default": "", "online": vps_online}
     if vps_online:
-        remote = _vps_get("/api/terminal/repos")
-        if remote and remote.get("ok"):
+        remote = _vps_cached_get("/api/terminal/repos")
+        if remote is _VPS_PENDING:
+            hosts["vps"]["loading"] = True
+        elif remote and remote.get("ok"):
             hosts["vps"]["repos"] = remote.get("repos", [])
             hosts["vps"]["default"] = remote.get("default", "")
         else:
@@ -554,8 +1019,10 @@ def _merged_worktrees(with_dirty=False):
     hosts["vps"] = {"current_branch": "", "folder": "", "is_repo": True,
                     "max_sessions": 6, "online": vps_online}
     if vps_online:
-        remote = _vps_get("/api/terminal/worktrees")
-        if remote and remote.get("ok"):
+        remote = _vps_cached_get("/api/terminal/worktrees")
+        if remote is _VPS_PENDING:
+            hosts["vps"]["loading"] = True
+        elif remote and remote.get("ok"):
             for g in remote.get("worktrees", []):
                 g = dict(g)
                 g["realid"] = g.get("id", "")
@@ -589,6 +1056,27 @@ def _merged_worktrees(with_dirty=False):
     }
 
 
+def _merged_stale():
+    """Empty wt/* branches on this Mac and, when it answers, on the box.
+
+    The box's rows are tagged host "vps" (and named so), so the page sends
+    their prune back to the machine that has them."""
+    out = terminal_manager.stale_worktree_branches()
+    out = dict(out, repos=[dict(r, host="local") for r in out.get("repos", [])])
+    if _vps_enabled() and _vps_snapshot()["online"]:
+        res = _vps_get("/api/terminal/worktree/stale")
+        if res and res.get("ok"):
+            for r in res.get("repos", []) or []:
+                if not (isinstance(r, dict) and r.get("branches")):
+                    continue
+                r = dict(r, host="vps")
+                r["name"] = "%s (VPS)" % (r.get("name") or os.path.basename(
+                    str(r.get("repo", "")).rstrip("/")) or "repo")
+                out["repos"].append(r)
+    out["total"] = sum(len(r.get("branches", [])) for r in out["repos"])
+    return out
+
+
 def _merged_sessions():
     """Local sessions first (host=local), then the box's (host=vps, id namespaced).
     Always ok:true; a `vps` block tells the frontend whether the box is
@@ -603,6 +1091,7 @@ def _merged_sessions():
     snap = _vps_snapshot()
     online, vps_sessions = snap["online"], snap["sessions"]
     vps_info = {"enabled": _vps_enabled(), "online": _vps_enabled() and online,
+                "boot": snap.get("boot", ""),
                 "host": urlparse(VPS_BASE).netloc if VPS_BASE else ""}
     if vps_info["online"]:
         out.extend(dict(s) for s in vps_sessions)
@@ -653,7 +1142,6 @@ VPS_PATH_MAP = {}
 BRIEF_DIR = "/tmp"
 BRIEF_TIMEOUT = 300     # the session may be mid-task; the typed prompt queues
 BRIEF_POLL = 2
-_HEREDOC_EOF = "MTS_HANDOFF_EOF"
 
 
 def _map_path_to_vps(local_path):
@@ -686,8 +1174,88 @@ def _git_dirty(cwd):
     return [ln for ln in (r.stdout or "").splitlines() if ln.strip()]
 
 
-def _brief_path(sid):
+def _brief_path(sid, nonce=None):
+    """Where a brief for `sid` goes. Each attempt names its own file (`nonce`),
+    so a file a failed or timed-out attempt left behind - or one its Claude
+    finished writing after we gave up - can never be taken for a new brief."""
+    if nonce:
+        return os.path.join(BRIEF_DIR, "mts-handoff-%s-%s.md" % (sid, nonce))
     return os.path.join(BRIEF_DIR, "mts-handoff-%s.md" % sid)
+
+
+def _new_nonce():
+    return uuid.uuid4().hex[:10]
+
+
+def _drop_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+# A brief is a page or two of prose. One far bigger than this is almost
+# certainly a mistake (a pasted log, a whole file), and typing it into a shell
+# as base64 would take minutes of keystrokes, so it is refused with a reason.
+BRIEF_MAX = 256 * 1024
+
+
+def _brief_too_big(text):
+    """An error dict when the brief is over BRIEF_MAX, else None."""
+    n = len((text or "").encode("utf-8"))
+    if n <= BRIEF_MAX:
+        return None
+    return {"ok": False, "error":
+            "the handover brief is %d KB, over the %d KB limit - ask the session "
+            "for a shorter brief (no logs or whole files) and try again"
+            % (n // 1024, BRIEF_MAX // 1024)}
+
+
+def _type_file_script(path, text):
+    """Shell lines that write `text` to `path` exactly, whatever it holds.
+
+    Typed into an interactive shell, so it must survive readline: a tab in a
+    heredoc body is taken for completion (eaten, or replaced by a filename), so
+    the text travels as base64, which is only [A-Za-z0-9+/=]. Chunked over
+    several short lines so no single line is huge. Paths are shell-quoted.
+
+    History is switched off first, so none of the brief (not even as base64)
+    lands in the shell's history file; the shell is a fresh one made for the
+    handover, and the line that starts Claude turns it back on."""
+    b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    tmp = path + ".b64"
+    q, qt = shlex.quote(path), shlex.quote(tmp)
+    # umask 077 only in subshells: set in the shell itself it stayed set for
+    # the Claude started next, which then made every file 0600.
+    lines = ["set +o history 2>/dev/null; (umask 077; : > %s)" % qt]
+    for i in range(0, len(b64), 2000):
+        lines.append("printf %%s %s >> %s" % (b64[i:i + 2000], qt))
+    lines.append("(umask 077; base64 -d < %s > %s); rm -f %s" % (qt, q, qt))
+    return "\n".join(lines) + "\n"
+
+
+def _open_claude_on(path, cd=None):
+    """The line that reads a brief file into Claude and deletes the file.
+
+    Every value is shlex-quoted and nothing is ever interpolated into a
+    double-quoted string: a path with backticks, $(...), quotes or a trailing
+    backslash stays a path. With `cd`, Claude only starts once the cd has
+    worked; a folder that is not there says so in the pane instead of starting
+    Claude empty in the home folder while the call reports success.
+
+    `--` ends Claude's options (its parser honours it, as `claude mcp get --
+    --x` shows), so a brief that starts with "-" - front matter, or
+    "--dangerously-skip-permissions" steered in by a prompt injection - is
+    always the prompt and never a flag."""
+    q = shlex.quote(path)
+    line = 'B="$(cat %s)"; rm -f %s; set -o history 2>/dev/null; ' % (q, q)
+    if cd:
+        qc = shlex.quote(cd)
+        line += ("if cd %s; then claude -- \"$B\"; else printf '%%s\\n' %s %s; fi"
+                 % (qc, shlex.quote("Mattdaemon: could not open the handover folder:"), qc))
+    else:
+        line += 'claude -- "$B"'
+    return line + "\r"
 
 
 # Claude Code treats a burst of input as a paste, and a carriage return inside
@@ -717,14 +1285,18 @@ def _request_brief(sid, path, vps_cwd):
     return terminal_manager.write_session(sid, "\r")
 
 
-def _await_brief(path, timeout=BRIEF_TIMEOUT):
+def _await_brief(path, timeout=BRIEF_TIMEOUT, since=None):
     """Wait for the brief to appear and stop growing, so a half-written file is
-    never shipped. Returns its text, or None on timeout."""
+    never shipped. Returns its text, or None on timeout. A file older than
+    `since` (the moment the brief was asked for) is never taken."""
     deadline = time.time() + timeout
     last_size, stable = -1, 0
     while time.time() < deadline:
         try:
-            size = os.path.getsize(path)
+            st = os.stat(path)
+            size = st.st_size
+            if since is not None and st.st_mtime < since - 1:
+                raise OSError("left over from before the request")
         except OSError:
             time.sleep(BRIEF_POLL)
             continue
@@ -733,43 +1305,36 @@ def _await_brief(path, timeout=BRIEF_TIMEOUT):
         if stable >= 2:
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
-                    text = f.read().strip()
-                return text or None
+                    text = f.read()
+                # Blank lines off the ends only: a leading tab is content.
+                return text.strip("\r\n") if text.strip() else None
             except OSError:
                 return None
         time.sleep(BRIEF_POLL)
     return None
 
 
-def _seed_vps_session(vps_real_id, vps_cwd, brief):
+def _seed_vps_session(vps_real_id, vps_cwd, brief, nonce=None):
     """Plant the brief on the box and open Claude on it.
 
-    The brief is delivered through a quoted heredoc, so the shell performs no
-    expansion at all and arbitrary prose - backticks, $, quotes - travels
-    intact. A line equal to the delimiter would end it early, so those are
-    defanged first."""
-    safe = "\n".join(
-        ("  " + ln) if ln.strip() == _HEREDOC_EOF else ln
-        for ln in brief.splitlines()
-    )
-    remote = "/tmp/mts-handoff-%s.md" % vps_real_id
-    script = (
-        "cd %s && cat > %s <<'%s'\n%s\n%s\n"
-        % (vps_cwd, remote, _HEREDOC_EOF, safe, _HEREDOC_EOF)
-    )
-    res = _vps_post("/api/terminal/input", {"sid": vps_real_id, "data": script},
-                    timeout=30)
+    The brief goes over as base64 (see _type_file_script): no expansion, no
+    delimiter to defang, and no tab for readline to complete away. The cd is
+    quoted, and Claude only starts once it has worked, so a folder that is not
+    there never starts Claude empty in the home folder."""
+    big = _brief_too_big(brief)
+    if big:
+        return big
+    remote = "/tmp/mts-handoff-%s-%s.md" % (vps_real_id, nonce or _new_nonce())
+    script = _type_file_script(remote, brief)
+    # Through the session's ordered queue, so it never overtakes (or is
+    # overtaken by) keys the page is sending to the same pane.
+    res = _vps_input_wait(vps_real_id, script, timeout=30)
     if not (res and res.get("ok")):
         return {"ok": False, "error": "could not write the brief on the box"}
-    # Separate call: the heredoc must be closed before the next command is fed.
     # Read the brief into a variable and delete the file before Claude starts,
     # so a handoff never leaves project context lying around in the box's /tmp.
     time.sleep(0.6)
-    return _vps_post(
-        "/api/terminal/input",
-        {"sid": vps_real_id,
-         "data": 'B="$(cat %s)"; rm -f %s; claude "$B"\r' % (remote, remote)},
-        timeout=30)
+    return _vps_input_wait(vps_real_id, _open_claude_on(remote, vps_cwd), timeout=30)
 
 
 def send_local_to_vps(sid, confirm=False, name=None):
@@ -805,38 +1370,58 @@ def send_local_to_vps(sid, confirm=False, name=None):
     running_claude = (cmd in terminal_manager._AMBIGUOUS_RUNTIME
                       or terminal_manager._looks_like_version(cmd))
     brief = None
+    # A fresh file for this attempt only, and the old fixed-name one from
+    # before versioning gone too: nothing an earlier attempt wrote is reused.
+    nonce = _new_nonce()
+    bpath = _brief_path(sid, nonce)
+    _drop_file(_brief_path(sid))
+    _drop_file(bpath)
     if running_claude:
-        typed = _request_brief(sid, _brief_path(sid), vps_cwd)
+        asked_at = time.time()
+        typed = _request_brief(sid, bpath, vps_cwd)
         if not (typed and typed.get("ok")):
             return {"ok": False, "error": "could not prompt the local session"}
-        brief = _await_brief(_brief_path(sid))
+        brief = _await_brief(bpath, timeout=BRIEF_TIMEOUT, since=asked_at)
         if not brief:
+            # Its Claude may still write it later; that file is this attempt's
+            # alone and is never read again, but do not leave it lying about.
+            _drop_file(bpath)
             return {"ok": False, "error":
                     "the local session did not produce a brief within %ds - it "
                     "may be mid-task or waiting on a permission prompt"
                     % BRIEF_TIMEOUT}
+        _drop_file(bpath)
+        big = _brief_too_big(brief)
+        if big:
+            return big
 
     started = _vps_start(name or ("%s (from Mac)" % sess.get("name", "session")))
     if not (started and started.get("ok") and started.get("session")):
+        _drop_file(bpath)
         return {"ok": False, "error": "could not start a session on the box"}
     new = started["session"]
     real = new.get("realid") or ""
+    _vps_snap_add([new])
 
     if brief:
-        seeded = _seed_vps_session(real, vps_cwd, brief)
+        seeded = _seed_vps_session(real, vps_cwd, brief, nonce)
         if not (seeded and seeded.get("ok")):
             # The session exists and is usable, so report it rather than
-            # stranding the user with a pane they cannot find.
+            # stranding the user with a pane they cannot find. The brief is
+            # put back (under this attempt's own name) so it can be pasted by
+            # hand; no later attempt ever reads that name.
+            try:
+                fd = os.open(bpath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(brief)
+                where = "it is at %s on this Mac" % bpath
+            except OSError:
+                where = "and it could not be kept on this Mac either"
             return {"ok": True, "session": new, "vps_cwd": vps_cwd,
                     "warning": "session started, but the brief did not land - "
-                               "it is at %s on this Mac" % _brief_path(sid)}
-        try:
-            os.remove(_brief_path(sid))
-        except OSError:
-            pass
+                               + where}
     else:
-        _vps_post("/api/terminal/input",
-                  {"sid": real, "data": "cd %s\r" % vps_cwd}, timeout=15)
+        _vps_input_wait(real, "cd %s\r" % shlex.quote(vps_cwd), timeout=15)
 
     return {"ok": True, "session": new, "vps_cwd": vps_cwd,
             "briefed": bool(brief)}
@@ -893,11 +1478,27 @@ def _vps_session_place(real_id):
     return (res.get("cwd") or "").rstrip("/"), (res.get("repo") or "").rstrip("/")
 
 
-def _remote_brief_path(repo, cwd, real_id):
+def _remote_brief_path(repo, cwd, real_id, nonce=None):
     """Where the box should write its brief. Inside .git when there is a repo -
-    under the served folder, and git never looks at it."""
-    base = "mts-handoff-%s.md" % real_id
+    under the served folder, and git never looks at it. `nonce` gives every
+    attempt a file of its own, so a brief an earlier bring left there (a box
+    without the handoff/forget route keeps it) is never read as this one's."""
+    base = ("mts-handoff-%s-%s.md" % (real_id, nonce) if nonce
+            else "mts-handoff-%s.md" % real_id)
     return "%s/.git/%s" % (repo, base) if repo else "%s/.%s" % (cwd, base)
+
+
+def _forget_remote_brief(remote_file):
+    """Ask the box to delete a brief we have read (or given up on), in the
+    background. Every bring names a new file in the box repo's .git, so
+    without this they piled up there. A box without the route (404) just
+    keeps the file, as before."""
+    def run():
+        try:
+            _vps_post("/api/terminal/handoff/forget", {"path": remote_file}, timeout=10)
+        except Exception:
+            pass
+    threading.Thread(target=run, daemon=True, name="mts-forget-brief").start()
 
 
 def _request_remote_brief(real_id, remote_file):
@@ -927,13 +1528,11 @@ def _request_remote_brief(real_id, remote_file):
         "so in the brief instead of asking. Write the file, then reply DONE."
         % remote_file
     )
-    res = _vps_post("/api/terminal/input", {"sid": real_id, "data": prompt},
-                    timeout=30)
+    res = _vps_input_wait(real_id, prompt, timeout=30)
     if not (res and res.get("ok")):
         return res
     time.sleep(_SUBMIT_DELAY)
-    return _vps_post("/api/terminal/input", {"sid": real_id, "data": "\r"},
-                     timeout=30)
+    return _vps_input_wait(real_id, "\r", timeout=30)
 
 
 def _read_remote_file(remote_file):
@@ -1076,15 +1675,20 @@ def _seed_local_session(sid, brief):
     Same shape as the outbound seed and for the same reason: the text goes to a
     file and the shell reads it, so prose full of quotes and backticks is never
     parsed by anything."""
-    path = _brief_path(sid)
+    big = _brief_too_big(brief)
+    if big:
+        return big
+    path = _brief_path(sid, _new_nonce())
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(brief)
-        os.chmod(path, 0o600)
     except OSError as e:
         return {"ok": False, "error": "could not write the brief locally: %s" % e}
-    return terminal_manager.write_session(
-        sid, 'B="$(cat %s)"; rm -f %s; claude "$B"\r' % (path, path))
+    res = terminal_manager.write_session(sid, _open_claude_on(path))
+    if not (res and res.get("ok")):
+        _drop_file(path)
+    return res
 
 
 def bring_vps_to_local(sid, confirm=False, name=None):
@@ -1130,17 +1734,21 @@ def bring_vps_to_local(sid, confirm=False, name=None):
 
     header, body, sync = {}, "", ""
     if running_claude:
-        remote_file = _remote_brief_path(vps_repo, vps_cwd, real)
+        remote_file = _remote_brief_path(vps_repo, vps_cwd, real, _new_nonce())
         typed = _request_remote_brief(real, remote_file)
         if not (typed and typed.get("ok")):
             return {"ok": False, "error": "could not prompt the box's session"}
-        text = _await_remote_brief(remote_file)
+        text = _await_remote_brief(remote_file, timeout=BRIEF_TIMEOUT)
+        _forget_remote_brief(remote_file)
         if not text:
             return {"ok": False, "error":
                     "the box's session did not produce a brief within %ds - it "
                     "may be mid-task, waiting on a permission prompt, or its "
                     "folder may be outside what its terminal can serve"
                     % BRIEF_TIMEOUT}
+        big = _brief_too_big(text)
+        if big:
+            return big
         header, body = _parse_handoff_header(text)
         if header.get("CWD"):
             # Trust the session over the diff endpoint: it knows where it is.
@@ -1175,7 +1783,7 @@ def bring_vps_to_local(sid, confirm=False, name=None):
                     "briefed": False,
                     "warning": "session started, but the brief did not land"}
     else:
-        terminal_manager.write_session(new["id"], "cd %s\r" % local_cwd)
+        terminal_manager.write_session(new["id"], "cd %s\r" % shlex.quote(local_cwd))
 
     return {"ok": True, "session": new, "cwd": local_cwd, "vps_cwd": vps_cwd,
             "sync": sync, "briefed": bool(body),
@@ -1267,6 +1875,38 @@ def setup_complete(login_sid=None):
     return {"ok": True, "state": setup.state()}
 
 
+def _vps_url_problem(base):
+    """Why `base` is not a usable dashboard address, or "" when it is."""
+    if any(c.isspace() or ord(c) < 32 for c in base):
+        return "That address has spaces or other characters a web address cannot have."
+    try:
+        u = urlparse(base)
+        port = u.port          # raises on a port that is not a number
+    except ValueError:
+        return "That address has a port that is not a number."
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return "That is not a web address. It should look like https://hub.example.com."
+    return ""
+
+
+def _vps_reach_error(base, e):
+    """A plain sentence for a failed connection; the details go to the log."""
+    host = urlparse(base).hostname or base
+    reason = getattr(e, "reason", e)
+    text = str(reason).lower()
+    if isinstance(reason, socket.timeout) or "timed out" in text:
+        why = "it did not answer in time"
+    elif isinstance(reason, socket.gaierror) or "nodename" in text or "name or service" in text:
+        why = "that name could not be found"
+    elif isinstance(reason, ConnectionRefusedError) or "refused" in text:
+        why = "nothing is listening there"
+    elif "ssl" in text or "certificate" in text:
+        why = "its secure connection could not be checked"
+    else:
+        why = "the connection failed"
+    return "Could not reach %s: %s. Check the address and that the dashboard is running." % (host, why)
+
+
 def _probe_vps(base, token):
     """(True, "") if `base` answers the dashboard terminal API with this token."""
     try:
@@ -1279,7 +1919,9 @@ def _probe_vps(base, token):
             return False, "The dashboard rejected that token."
         return False, "The dashboard answered HTTP %s." % e.code
     except Exception as e:
-        return False, "Could not reach %s (%s)." % (base, e)
+        # The page gets a sentence; the exception goes to the engine's log.
+        print("vps probe %s failed: %r" % (base, e), file=sys.stderr, flush=True)
+        return False, _vps_reach_error(base, e)
     if not (isinstance(data, dict) and data.get("ok")):
         return False, "That address answered, but not like an AI-Hub dashboard."
     return True, ""
@@ -1300,6 +1942,9 @@ def setup_save_vps(base_url, token, path_map):
 
     if not base.startswith(("http://", "https://")):
         base = "http://" + base
+    bad = _vps_url_problem(base)
+    if bad:
+        return {"ok": False, "error": bad}
 
     tok = (token or "").strip()
     if not tok:
@@ -1372,8 +2017,20 @@ def health():
     }
 
 
-CLIP_LOG = os.path.join(os.path.expanduser("~"), "Library", "Logs",
-                        "mattdaemon-clip.log")
+def _log_dir():
+    """Where the clip and latency logs go: ~/Library/Logs, or MTS_LOG_DIR.
+
+    A test never writes to the user's real logs: without MTS_LOG_DIR it gets a
+    throwaway folder of its own."""
+    d = os.environ.get("MTS_LOG_DIR")
+    if not d and setup.is_test_run():
+        import tempfile
+        d = tempfile.mkdtemp(prefix="mts-test-logs-")
+        os.environ["MTS_LOG_DIR"] = d
+    return d or os.path.join(os.path.expanduser("~"), "Library", "Logs")
+
+
+CLIP_LOG = os.path.join(_log_dir(), "mattdaemon-clip.log")
 _CLIP_LOG_MAX = 512 * 1024
 
 
@@ -1391,6 +2048,749 @@ def _clip_debug(data):
                               json.dumps(data, ensure_ascii=False)[:2000]))
 
 
+SCROLL_LOG = os.path.join(_log_dir(), "mattdaemon-scroll.log")
+_SCROLL_LOG_MAX = 256 * 1024
+
+
+def _scroll_log(req, res):
+    """One line per scroll that did not work. The page shows a small hint, and
+    this is what is left to read afterwards. Truncates like the clip log."""
+    try:
+        if os.path.getsize(SCROLL_LOG) > _SCROLL_LOG_MAX:
+            os.remove(SCROLL_LOG)
+    except OSError:
+        pass
+    try:
+        os.makedirs(os.path.dirname(SCROLL_LOG), exist_ok=True)
+        with open(SCROLL_LOG, "a", encoding="utf-8") as fh:
+            fh.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(
+                {"sid": req.get("sid", ""), "lines": req.get("lines"),
+                 "error": res.get("error", "")}, ensure_ascii=False)[:1000]))
+    except OSError:
+        pass
+
+
+# A vps: pane is scrolled by the box's own /api/terminal/scroll, which reads
+# the box pane and routes the wheel the same way scroll_session does here.
+#
+# An OLD box has no such route (404). For that case only, the Mac keeps a record
+# of the terminal modes each vps: stream has set (the same _ModeTracker, fed
+# from the relayed output), and falls back to SGR wheel reports through the
+# box's /api/terminal/input - but only when that pane's terminal really reports
+# the mouse on the alternate screen, which is a fullscreen app that will read
+# them. Anything else is answered as a failure the page shows, never "ok" for
+# reports that go nowhere. The 404 is remembered for a while so a gesture on an
+# old box costs one hop, not two.
+# A missing route is looked for again after _VPS_RECHECK_S, and at once after
+# any box stream (re)opens - a reconnect is what a box restart, and so a box
+# deploy, looks like from here. (It used to be ten minutes, which kept a freshly
+# updated box on the old fallback for that long.)
+_VPS_RECHECK_S = 30.0
+_VPS_SCROLL_RECHECK_S = _VPS_RECHECK_S
+_vps_scroll_missing = {"since": 0.0}
+_vps_batch_missing = {"since": 0.0}     # the box's /api/terminal/input-batch
+_vps_modes = {}                 # "vps:<id>" -> _ModeTracker of the relayed stream
+_vps_born = {}                  # "vps:<id>" -> when this Mac first saw it
+_vps_modes_lock = threading.Lock()
+
+
+def _box_reconnected():
+    """A box stream just opened: ask again about routes the box lacked."""
+    _vps_scroll_missing["since"] = 0.0
+    _vps_batch_missing["since"] = 0.0
+
+
+def _vps_track(sid, event):
+    """Feed one relayed vps: event to that pane's mode record."""
+    kind = event.get("type")
+    if kind not in ("output", "replay") or not event.get("data"):
+        return
+    try:
+        raw = base64.b64decode(event["data"])
+    except Exception:
+        return
+    tm = terminal_manager or _import_manager()
+    with _vps_modes_lock:
+        t = _vps_modes.get(sid)
+        if t is None or kind == "replay":
+            # A replay is a whole new screen from a fresh xterm.reset().
+            t = _vps_modes[sid] = tm._ModeTracker()
+            _vps_born.setdefault(sid, time.time())
+        t.feed(raw)
+
+
+def _vps_track_line(sid, raw_line):
+    line = raw_line.decode("utf-8", "replace").strip() if isinstance(raw_line, bytes) else raw_line
+    if not line.startswith("data: "):
+        return
+    try:
+        _vps_track(sid, json.loads(line[6:]))
+    except ValueError:
+        pass
+
+
+def _vps_forget(sid, hard=True):
+    """A vps: session has ended: drop what this Mac kept about it.
+
+    hard=False is the poller's tidy-up of sessions the box no longer lists. It
+    leaves alone anything that may still matter: a queue with keys waiting, and
+    records made after `hard` was decided (a session started a moment ago that
+    the box's list did not have yet)."""
+    with _vps_modes_lock:
+        _vps_modes.pop(sid, None)
+        _vps_born.pop(sid, None)
+    with _vps_inputs_lock:
+        q = _vps_inputs.get(sid)
+        if q is not None and (hard or q.idle()):
+            _vps_inputs.pop(sid, None)
+            q.close()
+    with _vps_size_cv:
+        _vps_sizes.pop(sid, None)
+    with _vps_scroll_lock:
+        g = _vps_scroll_gate.get(sid)
+        if g is not None and not g["busy"]:
+            _vps_scroll_gate.pop(sid, None)
+
+
+def _vps_prune(live_sids, since):
+    """The poller saw the box's whole session list, asked for at `since`."""
+    with _vps_modes_lock:
+        known = {s for s, t in _vps_born.items() if t < since}
+    with _vps_inputs_lock:
+        known |= {s for s, q in _vps_inputs.items() if q.born < since}
+    with _vps_size_cv:
+        known |= {s for s, st in _vps_sizes.items() if st["born"] < since}
+    for sid in known - set(live_sids):
+        _vps_forget(sid, hard=False)
+
+
+# ── Telling a window what happened to its input ───────────────────────────
+# A merged stream registers a listener per vps: pane it carries. Something the
+# page must hear about that is not output - typing that never reached the box -
+# goes to every window showing that session.
+_vps_listeners = {}             # sid -> [callable(event)]
+_vps_listen_lock = threading.Lock()
+
+
+def _vps_listen(sid, fn):
+    with _vps_listen_lock:
+        _vps_listeners.setdefault(sid, []).append(fn)
+
+
+def _vps_unlisten(sid, fn):
+    with _vps_listen_lock:
+        fns = _vps_listeners.get(sid) or []
+        if fn in fns:
+            fns.remove(fn)
+        if not fns:
+            _vps_listeners.pop(sid, None)
+
+
+def _vps_notify(sid, event):
+    """True when at least one window was told."""
+    with _vps_listen_lock:
+        fns = list(_vps_listeners.get(sid) or [])
+    told = False
+    for fn in fns:
+        try:
+            told = fn(dict(event, sid=sid)) is not False or told
+        except Exception:
+            pass
+    return told
+
+
+# ── Typing into a vps: pane ────────────────────────────────────────────────
+# The page sends a key the moment it is typed and holds back only what is
+# typed while that request is out (see flushInput in index.html). On loopback
+# that is a millisecond, so keys travel one per write, as typed keys. Relayed
+# synchronously to the box it was the tunnel's round trip, a quarter of a
+# second: keys typed meanwhile went out together, and an app reads several
+# characters in one read as a PASTE ("h", "ello w", "orld" for "hello world"),
+# which is where `!` stops opening bash mode and Enter stops submitting.
+#
+# So a vps: keystroke is acknowledged here at once and forwarded by one worker
+# per session, strictly in order. Each chunk the page sent stays a chunk:
+#   - to a box with /api/terminal/input-batch, everything waiting goes in one
+#     request and the box writes the chunks to the pane one at a time, a few
+#     milliseconds apart, so the app reads them as the separate keys they were;
+#     a sequence number makes a retry after a timeout safe (the box drops a
+#     batch it has already written);
+#   - to an older box, one chunk per request, in order. Slower when typing
+#     fast, never a paste.
+# Pointer motion (Claude Code turns on any-motion tracking, so a sweep across
+# the pane is one report per cell) is collapsed to the newest position while
+# it waits, and wheel reports waiting together are merged into one write.
+#
+# A chunk the box does not take is retried - a box restart, a tunnel blip -
+# for up to _INPUT_RETRY_S, each try with its own _INPUT_TIMEOUT, so the Mac
+# never gives up on keys while a request of its own is still waiting on them.
+# Then the page is told:
+#   - the box could not be reached at all, or refused (no such session): the
+#     keys certainly did not land. They are reported together with everything
+#     queued behind them, which is dropped: typing that lands seconds late and
+#     out of context is worse than typing that visibly did not land.
+#   - a request went out and its answer never came: the keys MAY have landed.
+#     They are reported as such, and the keys behind them still go, in order.
+#     Their higher sequence number (or, with nothing behind them, an empty
+#     fence batch) makes the box drop the stalled request if it shows up late.
+#     To an older box, without sequence numbers, the same is reported.
+import collections  # noqa: E402
+
+_INPUT_RETRY_S = 6.0             # how long a batch keeps trying
+_INPUT_TIMEOUT = 2.0             # one try; well inside _INPUT_RETRY_S
+_INPUT_FENCE_S = 60.0            # how long a fence after a stall keeps trying
+_INPUT_HOLD_S = 60.0             # how long a batch the box may have keeps its place
+_INPUT_BATCH_MAX = 64            # chunks per request
+_INPUT_BATCH_BYTES = 64 * 1024
+_INPUT_GAP_MS = 6                # how far apart the box writes them
+_INPUT_IDLE_S = 30.0             # a quiet worker thread lets go after this
+_ENGINE_EPOCH = os.urandom(6).hex()    # names this engine's resize viewer
+_SGR_SEQ = re.compile(r"^(?:\x1b\[<\d+;\d+;\d+[Mm])+$")
+_SGR_REPORT = re.compile(r"\x1b\[<(\d+);\d+;\d+([Mm])")
+_WHEEL_MERGE_MAX = 120
+
+
+def _mouse_kind(data):
+    """('motion', code) or ('wheel', code) for a chunk of SGR mouse reports
+    that may be collapsed or merged; None for anything else."""
+    if not data or not data.startswith("\x1b[<") or not _SGR_SEQ.match(data):
+        return None
+    reps = _SGR_REPORT.findall(data)
+    codes = {int(b) for b, _ in reps}
+    if len(codes) != 1:
+        return None
+    b = codes.pop()
+    if b & 64 and not b & 128 and all(f == "M" for _, f in reps):
+        return ("wheel", b)
+    if b & 32 and not b & 64 and len(reps) == 1:
+        return ("motion", b)
+    return None
+
+
+def _is_report(data):
+    tm = terminal_manager or _import_manager()
+    return tm._is_terminal_report(data)
+
+
+def _input_result(status, raw, fail, idempotent):
+    if fail == "unreachable":
+        return {"ok": False, "retry": True, "error": "the box could not be reached"}
+    if fail == "timeout":
+        return {"ok": False, "retry": idempotent, "maybe": True,
+                "error": "the box did not answer in time"}
+    if fail == "lost":
+        return {"ok": False, "retry": idempotent, "maybe": True,
+                "error": "the connection to the box broke"}
+    if status in (502, 503, 504) or 520 <= status <= 530:
+        # The edge answering for a box that is not there (Cloudflare: 502, 530).
+        return {"ok": False, "retry": True, "error": "the box is not answering (http %d)" % status}
+    if not 200 <= status < 300:
+        return {"ok": False, "retry": False, "error": "vps http %d" % status}
+    res = _json_or_none(raw)
+    if not isinstance(res, dict):
+        return {"ok": False, "retry": False, "error": "the box sent no answer"}
+    if res.get("ok"):
+        return {"ok": True}
+    return {"ok": False, "retry": False, "stale": bool(res.get("stale")),
+            "error": str(res.get("error") or "the box refused it")}
+
+
+class _VpsInput:
+    """One vps: session's typing, on its way to the box in order."""
+
+    def __init__(self, sid):
+        self.sid = sid
+        self.real = sid[len(SID_VPS_PREFIX):]
+        self.q = collections.deque()      # [mouse kind or None, data, waiter]
+        self.cv = threading.Condition()
+        self.thread = None
+        self.busy = False
+        self.closed = False
+        # Every queue counts from its own epoch: a queue made again for the same
+        # session (after the poller tidied an idle one away) must never reuse
+        # numbers the box has already seen, or the box drops real keys as
+        # repeats.
+        self.epoch = os.urandom(8).hex()
+        self.seq = 0
+        self.fence_until = 0.0            # a stalled batch may still turn up
+        self.born = time.time()
+        self.unreported = None            # (chunks, error) no window has heard of
+        self.held = False                 # the last batch was held, then given up
+        self.stale = False                # the last batch was refused as stale
+        self.stats = {"chunks": 0, "requests": 0, "collapsed": 0, "failed": 0}
+
+    def idle(self):
+        with self.cv:
+            return not self.q and not self.busy
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            dropped = list(self.q)
+            self.q.clear()
+            self.cv.notify_all()
+        for item in dropped:
+            _settle(item, False, "the session has ended")
+
+    def put(self, data, waiter=None):
+        kind = None if waiter else _mouse_kind(data)
+        with self.cv:
+            if self.closed:
+                _settle([None, data, waiter], False, "the session has ended")
+                return (1, "the session has ended")
+            self.stats["chunks"] += 1
+            last = self.q[-1] if self.q else None
+            if kind and last is not None and last[0] == kind and (
+                    kind[0] == "motion"
+                    or last[1].count("\x1b[<") + data.count("\x1b[<") <= _WHEEL_MERGE_MAX):
+                # Waiting behind something already: only the newest pointer
+                # position matters, and wheel notches add up.
+                last[1] = data if kind[0] == "motion" else last[1] + data
+                self.stats["collapsed"] += 1
+            else:
+                self.q.append([kind, data, waiter])
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, daemon=True,
+                                               name="vps-input " + self.sid)
+                self.thread.start()
+            self.cv.notify()
+            note, self.unreported = self.unreported, None
+        return note
+
+    def _take(self):
+        """What goes in the next request (called with the lock held)."""
+        if not _vps_batch_ok():
+            return [self.q.popleft()]
+        out, size = [], 0
+        while self.q and len(out) < _INPUT_BATCH_MAX:
+            n = len(self.q[0][1].encode("utf-8", "replace"))
+            if out and size + n > _INPUT_BATCH_BYTES:
+                break
+            out.append(self.q.popleft())
+            size += n
+        return out
+
+    def _run(self):
+        while True:
+            with self.cv:
+                end = time.time() + _INPUT_IDLE_S
+                while not self.q and not self.closed:
+                    if self.fence_until:
+                        break
+                    left = end - time.time()
+                    if left <= 0:
+                        break
+                    self.cv.wait(left)
+                if self.closed or (not self.q and not self.fence_until):
+                    self.thread = None
+                    return
+                batch = self._take() if self.q else []
+                self.busy = True
+            if not batch:
+                self._fence()
+                with self.cv:
+                    self.busy = False
+                continue
+            self.held = self.stale = False
+            try:
+                ok, err, sure = self._deliver([d for _, d, _ in batch])
+            except Exception as e:      # never let the worker die with keys queued
+                ok, err, sure = False, "the engine failed to send it (%s)" % e, True
+            behind = []
+            with self.cv:
+                self.busy = False
+                # A batch held past _INPUT_HOLD_S takes the keys behind it
+                # with it, as a sure failure does: the user re-types a run,
+                # never a word with one character silently missing.
+                if not ok and (sure or self.held) and not self.stale and not self.closed:
+                    behind = list(self.q)
+                    self.q.clear()
+            for item in batch:
+                _settle(item, ok, err)
+            for item in behind:
+                _settle(item, False, err)
+            if ok or self.closed:
+                continue
+            # What the page is told counts typing; a lost pointer or focus
+            # report is nothing anyone would miss.
+            typed = [d for _, d, _ in batch + behind if not _is_report(d)]
+            if typed:
+                self._report(len(typed), err, uncertain=not sure)
+
+    def _deliver(self, chunks):
+        """(ok, error, sure): sure is False when a request went out and its
+        answer never came, so the box may have written the keys after all.
+
+        Such a batch is NOT given up after the retry window. The box knows it by
+        its number, so it is safe to send again: it keeps its place at the head
+        of the queue, with the same number, and the keys typed behind it wait
+        until the box has answered for it (written now, or a repeat of one it
+        had). Giving it up and sending the rest used to drop one key out of the
+        middle of a word after a silent network drop: "abdef" for "abcdef".
+        The page is told once that the box is slow (input-failed, held), and
+        only after _INPUT_HOLD_S does the batch go, taking the keys behind it
+        along (self.held)."""
+        self.seq += 1
+        seq = self.seq
+        # When this batch was first sent. The box refuses a batch from another
+        # epoch that is older than typing it has already written (a stalled
+        # request from a queue made before this one, turning up late).
+        at = round(time.time(), 3)
+        pending = list(chunks)
+        start = time.time()
+        deadline = start + _INPUT_RETRY_S
+        delay = 0.15
+        maybe_sent = False
+        told = False
+        while True:
+            t0 = time.time()
+            res, done = self._send(pending, seq, at)
+            _note_input("vps", time.time() - t0)
+            pending = pending[done:]
+            if res.get("ok") and not pending:
+                self.fence_until = 0.0 if not maybe_sent else self.fence_until
+                return True, None, True
+            if res.get("ok"):
+                continue
+            if res.get("maybe"):
+                maybe_sent = True
+            batched = res.get("batched", False)
+            if self.closed or not res.get("retry") or time.time() + delay > deadline:
+                if (maybe_sent and batched and res.get("retry") and not self.closed
+                        and time.time() + delay <= start + _INPUT_HOLD_S):
+                    if not told:
+                        told = True
+                        typed = [d for d in pending if not _is_report(d)]
+                        if typed:
+                            self._report(len(typed), "the box has not answered yet; "
+                                         "still trying, and what you type next waits for it",
+                                         uncertain=True, held=True)
+                    with self.cv:
+                        self.cv.wait(delay)
+                    delay = min(delay * 2, 1.0)
+                    continue
+                if maybe_sent:
+                    # Keep the box from writing a stalled copy later on: the next
+                    # batch's higher number does it, or a fence when none comes.
+                    self.fence_until = time.time() + _INPUT_FENCE_S
+                self.held = told
+                # Refused as older than typing the box already has from another
+                # epoch: only this batch is out of date, not what is behind it.
+                self.stale = bool(res.get("stale"))
+                return False, res.get("error") or "not delivered", not maybe_sent
+            with self.cv:
+                self.cv.wait(delay)       # close() wakes it
+            delay = min(delay * 2, 1.0)
+
+    def _send(self, chunks, seq, at=None):
+        """(result, how many chunks the box took)."""
+        self.stats["requests"] += 1
+        if _vps_batch_ok():
+            status, raw, fail = _vps_call("POST", "/api/terminal/input-batch", {
+                "sid": self.real, "keys": chunks, "gap": _INPUT_GAP_MS,
+                "seq": seq, "epoch": self.epoch, "at": at or round(time.time(), 3)},
+                timeout=_INPUT_TIMEOUT, idempotent=True)
+            if fail or status != 404:
+                res = _input_result(status, raw, fail, idempotent=True)
+                res["batched"] = True
+                if res.get("ok"):
+                    self.fence_until = 0.0    # a newer number is on the box now
+                return res, (len(chunks) if res.get("ok") else 0)
+            _vps_batch_missing["since"] = time.time()   # an older box
+        # One chunk per request: the box writes each in one go, as typed.
+        status, raw, fail = _vps_call("POST", "/api/terminal/input",
+                                      {"sid": self.real, "data": chunks[0]},
+                                      timeout=_INPUT_TIMEOUT)
+        res = _input_result(status, raw, fail, idempotent=False)
+        return res, (1 if res.get("ok") else 0)
+
+    def _fence(self):
+        """After a stall: an empty batch with the next number, so the box drops
+        the stalled one if it arrives late. Tried quietly, once a second."""
+        if not _vps_batch_ok() or time.time() > self.fence_until:
+            self.fence_until = 0.0
+            return
+        self.seq += 1
+        status, raw, fail = _vps_call("POST", "/api/terminal/input-batch", {
+            "sid": self.real, "keys": [], "seq": self.seq, "epoch": self.epoch,
+            "at": round(time.time(), 3)},
+            timeout=_INPUT_TIMEOUT, idempotent=True)
+        res = _input_result(status, raw, fail, idempotent=True)
+        if res.get("ok") or status == 404 or (not fail and not res.get("retry")):
+            self.fence_until = 0.0
+            return
+        with self.cv:
+            self.cv.wait(1.0)
+
+    def _report(self, count, err, uncertain=False, held=False):
+        if not held:
+            self.stats["failed"] += count
+        if uncertain and not held:
+            err = "%s; it may still have arrived" % err
+        ev = {"type": "input-failed", "count": count, "error": err, "uncertain": uncertain}
+        if held:
+            ev["held"] = True
+        if not _vps_notify(self.sid, ev) and not held:
+            with self.cv:
+                prev = self.unreported[0] if self.unreported else 0
+                self.unreported = (prev + count, err)
+
+
+def _settle(item, ok, err):
+    """Tell whoever waits on a queued chunk (an engine call, not a page)."""
+    waiter = item[2] if len(item) > 2 else None
+    if waiter is not None:
+        waiter["result"] = {"ok": True} if ok else {"ok": False, "error": err or "not delivered"}
+        waiter["done"].set()
+
+
+_vps_inputs = {}                # sid -> _VpsInput
+_vps_inputs_lock = threading.Lock()
+
+
+def _vps_batch_ok():
+    return time.time() - _vps_batch_missing["since"] > _VPS_RECHECK_S
+
+
+def _vps_input(full_sid, data):
+    """Queue typing for a vps: pane; the answer the page gets at once."""
+    if not full_sid[len(SID_VPS_PREFIX):]:
+        return {"ok": False, "error": "no such session"}
+    if not isinstance(data, str) or not data:
+        return {"ok": True}
+    with _vps_inputs_lock:
+        q = _vps_inputs.get(full_sid)
+        if q is None or q.closed:
+            q = _vps_inputs[full_sid] = _VpsInput(full_sid)
+    note = q.put(data)
+    res = {"ok": True, "queued": True}
+    if note:
+        res.update(undelivered=note[0], error=note[1])
+    return res
+
+
+def _vps_input_wait(full_sid, data, timeout=30.0):
+    """Type into a vps: pane from the engine itself (a brief, a prompt, the
+    old-box wheel fallback) through the SAME ordered queue as the page's keys,
+    and wait until the box has it. Returns {"ok": ...} like _vps_post did."""
+    if not full_sid.startswith(SID_VPS_PREFIX):
+        full_sid = SID_VPS_PREFIX + full_sid
+    if not full_sid[len(SID_VPS_PREFIX):]:
+        return {"ok": False, "error": "no such session"}
+    waiter = {"done": threading.Event(), "result": None}
+    with _vps_inputs_lock:
+        q = _vps_inputs.get(full_sid)
+        if q is None or q.closed:
+            q = _vps_inputs[full_sid] = _VpsInput(full_sid)
+    q.put(data, waiter=waiter)
+    if not waiter["done"].wait(timeout):
+        return {"ok": False, "error": "the box did not take it in time"}
+    return waiter["result"]
+
+
+# ── Sizing a vps: pane ─────────────────────────────────────────────────────
+# Every visible pane reports its size: on change, and every 4 s otherwise so
+# the box (which forgets a report after 6 s) keeps sizing the window to it.
+# Relayed one for one, that was a tunnel round trip per pane every 4 s, and the
+# page waited on each. Now the Mac answers at once and keeps the reports
+# itself; the box hears the smallest of this Mac's viewers when that changes,
+# and otherwise only the refresh that keeps its own report alive. An unchanged
+# heartbeat is not forwarded.
+_VPS_SIZE_TTL = 6.0              # the box's SIZE_TTL; a Mac viewer lasts as long
+_VPS_SIZE_REFRESH = 4.5          # under the box's TTL, with room for the hop
+_vps_sizes = {}                  # sid -> {"viewers": {v: (cols, rows, ts)}, "sent", "at", "born"}
+_vps_size_cv = threading.Condition()
+_vps_size_thread = [None]
+_vps_size_stats = {"reports": 0, "forwarded": 0}
+
+
+def _vps_size_want(st, now):
+    live = [(c, r) for c, r, ts in st["viewers"].values() if now - ts < _VPS_SIZE_TTL]
+    if not live:
+        return None
+    return (min(c for c, _ in live), min(r for _, r in live))
+
+
+def _vps_resize(full_sid, cols, rows, viewer=""):
+    try:
+        cols = max(1, int(cols))
+        rows = max(1, int(rows))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "cols and rows must be numbers"}
+    now = time.time()
+    with _vps_size_cv:
+        _vps_size_stats["reports"] += 1
+        st = _vps_sizes.get(full_sid)
+        if st is None:
+            st = _vps_sizes[full_sid] = {"viewers": {}, "sent": None, "at": 0.0, "born": now}
+        st["viewers"][str(viewer or "-")] = (cols, rows, now)
+        want = _vps_size_want(st, now)
+        if want != st["sent"]:
+            _vps_size_cv.notify()
+        if _vps_size_thread[0] is None:
+            _vps_size_thread[0] = threading.Thread(target=_vps_size_run, daemon=True,
+                                                   name="vps-resize")
+            _vps_size_thread[0].start()
+    return {"ok": True, "queued": True, "cols": want[0], "rows": want[1]}
+
+
+def _vps_size_run():
+    """Decides what each pane's box window should hear; one forward per pane
+    at a time, each on its own thread, so a pane whose hop stalls never holds
+    up another pane's resize."""
+    quiet_since = time.time()
+    while True:
+        jobs = []
+        with _vps_size_cv:
+            now = time.time()
+            for sid, st in list(_vps_sizes.items()):
+                want = _vps_size_want(st, now)
+                if want is None:
+                    if not st.get("inflight"):
+                        _vps_sizes.pop(sid, None)    # nobody is looking any more
+                    continue
+                if st.get("inflight") or now < st.get("retry_at", 0.0):
+                    continue
+                if want != st["sent"] or now - st["at"] >= _VPS_SIZE_REFRESH:
+                    st["sent"], st["at"], st["inflight"] = want, now, True
+                    jobs.append((sid, want))
+            if not jobs:
+                if not _vps_sizes and now - quiet_since > 30:
+                    _vps_size_thread[0] = None
+                    return
+                _vps_size_cv.wait(0.25)
+                continue
+            quiet_since = now
+        for sid, want in jobs:
+            threading.Thread(target=_vps_size_forward, args=(sid, want), daemon=True,
+                             name="vps-resize " + sid).start()
+
+
+def _vps_size_forward(sid, want):
+    cols, rows = want
+    res = _vps_post("/api/terminal/resize", {
+        "sid": sid[len(SID_VPS_PREFIX):], "cols": cols, "rows": rows,
+        "viewer": "mattdaemon-" + _ENGINE_EPOCH})
+    with _vps_size_cv:
+        _vps_size_stats["forwarded"] += 1
+        st = _vps_sizes.get(sid)
+        if st is not None:
+            st["inflight"] = False
+            if not res.get("ok"):
+                # Not taken: try again soon, not at the next 4.5 s refresh.
+                st["sent"] = None
+                st["retry_at"] = time.time() + 0.5
+        _vps_size_cv.notify()
+
+
+# ── Scrolling a vps: pane ──────────────────────────────────────────────────
+# One request in flight per pane, here as in the page: a gesture that arrives
+# while one is out (another window, a page that did not wait) is added to the
+# next one rather than queued behind it as a request of its own.
+_vps_scroll_gate = {}           # sid -> {"busy", "lines", "body"}
+_vps_scroll_lock = threading.Lock()
+
+
+def _vps_scroll(full_sid, body):
+    try:
+        n = int(body.get("lines", 0))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "lines must be a number"}
+    with _vps_scroll_lock:
+        g = _vps_scroll_gate.get(full_sid)
+        if g is None:
+            g = _vps_scroll_gate[full_sid] = {"busy": False, "lines": 0, "body": None}
+        if g["busy"]:
+            if g["lines"] and (g["lines"] > 0) != (n > 0):
+                g["lines"] = 0          # turning round starts afresh
+            g["lines"] += n
+            g["body"] = body
+            return {"ok": True, "merged": True, "lines": abs(n)}
+        g["busy"] = True
+    try:
+        res = _vps_scroll_once(full_sid, body)
+    except Exception:
+        with _vps_scroll_lock:
+            g["busy"] = False
+        raise
+    # What arrived meanwhile goes next, as one request, without holding up
+    # this answer (the page waits on it before its own next scroll).
+    with _vps_scroll_lock:
+        if not g["lines"]:
+            g["busy"] = False
+            return res
+    threading.Thread(target=_vps_scroll_drain, args=(full_sid, g), daemon=True).start()
+    return res
+
+
+def _vps_scroll_drain(full_sid, g):
+    while True:
+        with _vps_scroll_lock:
+            more, b2 = g["lines"], g["body"]
+            g["lines"], g["body"] = 0, None
+            if not more:
+                g["busy"] = False     # in the same hold as the look: nothing strands
+                return
+        try:
+            _vps_scroll_once(full_sid, dict(b2, lines=more))
+        except Exception:
+            pass
+
+
+# What a scroll that did not reach the box says on the pane. It used to show
+# the socket's own words ("vps unreachable: [Errno 61] Connection refused");
+# those stay in the answer as `detail`, for the scroll log.
+_VPS_SCROLL_FAIL = {
+    "unreachable": "the VPS could not be reached",
+    "timeout": "the VPS did not answer in time",
+    "lost": "the connection to the VPS broke",
+}
+
+
+def _vps_scroll_friendly(res):
+    if res.get("ok"):
+        return res
+    why = _VPS_SCROLL_FAIL.get(res.get("failure"))
+    status = res.get("status") or 0
+    if why is None and (status in (502, 503, 504) or 520 <= status <= 530):
+        why = "the VPS is not answering (http %s)" % status
+    if why is None:
+        return res
+    return dict(res, error=why, detail=res.get("error"))
+
+
+def _vps_scroll_once(full_sid, body):
+    if time.time() - _vps_scroll_missing["since"] > _VPS_SCROLL_RECHECK_S:
+        res = _vps_post("/api/terminal/scroll", body)
+        if res.get("ok") or "http 404" not in str(res.get("error", "")):
+            return _vps_scroll_friendly(res)
+        _vps_scroll_missing["since"] = time.time()
+    # An old box, without the route.
+    try:
+        n = int(body.get("lines", 0))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "lines must be a number"}
+    if not n:
+        return {"ok": True, "copyMode": False}
+    with _vps_modes_lock:
+        t = _vps_modes.get(full_sid)
+        modes = dict(t.modes) if t else {}
+    app_mouse = modes.get(1049) and any(modes.get(m) for m in (1000, 1002, 1003))
+    if not app_mouse:
+        return {"ok": False, "error": "the box is too old to scroll this pane "
+                                      "(no /api/terminal/scroll); deploy the box update"}
+    tm = terminal_manager or _import_manager()
+    n = max(-tm.SCROLL_MAX_APP, min(tm.SCROLL_MAX_APP, n))
+    col = tm._cell(body.get("col"), 999) if body.get("col") is not None else 40
+    row = tm._cell(body.get("row"), 999) if body.get("row") is not None else 12
+    # Behind any typing still on its way, never ahead of it.
+    res = _vps_input(full_sid, tm._wheel_reports(n, col, row))
+    if res.get("ok"):
+        return {"ok": True, "route": "app-mouse", "lines": abs(n),
+                "copyMode": False, "via": "input (old box)"}
+    return res
+
+
 # ── Typing latency, logged for a week's look-back ──────────────────────────
 # "Sometimes I type and nothing shows, then it all lands at once" happens on Mac
 # and box sessions alike, and nothing on screen says where the time went: the
@@ -1398,8 +2798,7 @@ def _clip_debug(data):
 # So each open page reports a minute of figures and this appends them, with this
 # process's own side and the Mac's memory state, one JSON line per minute.
 # `server.py --latency-report` reads it back.
-LAT_LOG = os.path.join(os.path.expanduser("~"), "Library", "Logs",
-                       "mattdaemon-latency.log")
+LAT_LOG = os.path.join(_log_dir(), "mattdaemon-latency.log")
 _LAT_LOG_MAX = 20 * 1024 * 1024      # then rotate once to .1 - about a month
 _input_window = {"local": [], "vps": []}   # this minute's input-call seconds
 _input_window_lock = threading.Lock()
@@ -1600,13 +2999,60 @@ class TerminalHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    # ── who may call ──
+
+    def _untrusted(self, state_changing):
+        """Why this request may not go ahead, or None if it may.
+
+        Loopback is the only boundary this server has, and a browser lets any
+        web page send requests to 127.0.0.1. So: the Host must be a loopback
+        name (a DNS-rebound page carries its own), and a request that changes
+        state must come from one of this app's own pages - an Origin naming a
+        port this process listens on - or from no page at all (the native app,
+        curl). A no-cors GET carries no Origin, so for those Sec-Fetch-Site
+        (and the Referer, for a same-site page on another local port) decide.
+        """
+        host = _host_name(self.headers.get("Host"))
+        if host and host not in _LOOPBACK_NAMES:
+            return "host %s is not this machine" % host
+        if not state_changing:
+            return None
+        own = _own_origins(self.server.server_address[1])
+        origin = self.headers.get("Origin")
+        if origin is not None:
+            return None if origin.strip().rstrip("/").lower() in own else (
+                "origin %s is not this app" % origin)
+        site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+        if site == "cross-site":
+            return "a request from another site"
+        if site == "same-site":
+            ref = urlparse(self.headers.get("Referer") or "")
+            if ("%s://%s" % (ref.scheme, ref.netloc)).lower() not in own:
+                return "a request from another local page"
+        # No Origin and no Sec-Fetch-Site (an older WebKit, a plain form or
+        # link from a page): a Referer is then the only word on who sent it,
+        # and one naming any other page is refused. No Referer at all is
+        # still the native app or curl.
+        if not site and self.headers.get("Referer"):
+            ref = urlparse(self.headers.get("Referer"))
+            if ("%s://%s" % (ref.scheme, ref.netloc)).lower() not in own:
+                return "a request from another page"
+        return None
+
+    def _refused(self, state_changing):
+        """True (and a 403 already sent) when _untrusted says no."""
+        why = self._untrusted(state_changing)
+        if why is None:
+            return False
+        self._json(403, {"ok": False, "error": "forbidden: " + why})
+        return True
+
     # ── response helpers ──
 
     def _json(self, code, data):
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1641,6 +3087,14 @@ class TerminalHandler(BaseHTTPRequestHandler):
                          "error": "Finish setting up Mattdaemon first."})
         return True
 
+    def _discard_body(self):
+        left = min(int(self.headers.get("Content-Length", 0) or 0), 64 * 1024 * 1024)
+        while left > 0:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                break
+            left -= len(chunk)
+
     def _read_json_body(self):
         length = int(self.headers.get("Content-Length", 0) or 0)
         raw = self.rfile.read(length) if length > 0 else b""
@@ -1656,6 +3110,8 @@ class TerminalHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path.rstrip("/") or "/"
+        if self._refused(state_changing=path in _STATE_GETS):
+            return
 
         if path == "/":
             self._serve_file(os.path.join(STATIC_DIR, "index.html"),
@@ -1674,7 +3130,11 @@ class TerminalHandler(BaseHTTPRequestHandler):
         # ── updates ── (before the setup gate: a half-set-up copy may still update)
         if path == "/api/update/status":
             qs = parse_qs(urlparse(self.path).query)
-            self._json(200, updater.status(force=qs.get("force", ["0"])[0] == "1"))
+            self._json(200, updater.status(force=qs.get("force", ["0"])[0] == "1",
+                                           cached=qs.get("cached", ["0"])[0] == "1"))
+            return
+        if path == "/api/update/box":
+            self._json(200, box_version())
             return
 
         if path == "/api/setup/state":
@@ -1739,7 +3199,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._json(200, terminal_manager.worktree_status(wid))
             return
         if path == "/api/terminal/worktree/stale":
-            self._json(200, terminal_manager.stale_worktree_branches())
+            self._json(200, _merged_stale())
             return
         if path == "/api/terminal/repos":
             self._json(200, _merged_repos())
@@ -1854,6 +3314,9 @@ class TerminalHandler(BaseHTTPRequestHandler):
         # A vps: sid streams from the box; we just relay its bytes.
         host, real = _split_sid(sid)
         if host == "vps":
+            if not real:
+                self._json(400, {"ok": False, "error": "no session id"})
+                return
             self._stream_vps(real, sid)
             return
 
@@ -1870,7 +3333,6 @@ class TerminalHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
 
@@ -1922,16 +3384,17 @@ class TerminalHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
 
         merged = queue.Queue(maxsize=1024)
         stop = threading.Event()
+        holds = {sid: {} for sid in sids}   # sid -> {"up": the box stream a relay reads}
+        listeners = []
 
         def pump(sid):
             """One session into the shared queue until told to stop."""
-            source = _session_event_source(sid)
+            source = _session_event_source(sid, stop=stop, hold=holds[sid])
             try:
                 for event in source:
                     if stop.is_set():
@@ -1958,7 +3421,18 @@ class TerminalHandler(BaseHTTPRequestHandler):
                     pass
 
         for sid in sids:
-            threading.Thread(target=pump, args=(sid,), daemon=True).start()
+            threading.Thread(target=pump, args=(sid,), daemon=True,
+                             name="stream-pump " + sid).start()
+            if _split_sid(sid)[0] == "vps":
+                # Typing that did not reach the box is told to this window.
+                def tell(event, s=sid):
+                    try:
+                        merged.put_nowait((s, event))
+                        return True
+                    except queue.Full:
+                        return False
+                _vps_listen(sid, tell)
+                listeners.append((sid, tell))
 
         live = set(sids)
         try:
@@ -1972,6 +3446,11 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 try:
                     sid, event = merged.get(timeout=1.0)
                 except queue.Empty:
+                    # Quiet panes write nothing, so a window that has gone would
+                    # only be noticed at the next ping, up to 15 s on - and the
+                    # relays would keep dialling the box for nobody till then.
+                    if self._client_gone():
+                        break
                     continue
                 if event is None:
                     # Say so. While any other pane is still live the response
@@ -2014,8 +3493,25 @@ class TerminalHandler(BaseHTTPRequestHandler):
             # to. A thread parked inside a session generator notices on that
             # generator's next yield, so a quiet session can take up to a ping
             # interval to let go - harmless, since a view tolerates subscribers
-            # coming and going.
+            # coming and going. A vps: relay blocked reading the box is cut
+            # loose at once (abort), so it never outlives its window.
             stop.set()
+            for sid, fn in listeners:
+                _vps_unlisten(sid, fn)
+            for h in holds.values():
+                up = h.get("up")
+                if up is not None:
+                    up.abort()
+
+    def _client_gone(self):
+        """True when the client has closed its end (EOF waiting to be read)."""
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            if not ready:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
 
     def _stream_vps(self, real_id, full_sid):
         """Relay the box's SSE stream for a vps: session straight through. The
@@ -2026,6 +3522,9 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if not _vps_enabled():
             self._json(404, {"error": "vps not configured"})
             return
+        if not real_id:
+            self._json(400, {"ok": False, "error": "no such session"})
+            return
         upstream = _vps_open_stream(real_id)
         if upstream is None:
             self._json(502, {"ok": False, "error": "vps stream unreachable"})
@@ -2035,7 +3534,6 @@ class TerminalHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Connection", "keep-alive")
         self.end_headers()
 
@@ -2045,6 +3543,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 f"data: {json.dumps({'type': 'session', 'sid': full_sid})}\n\n".encode())
             self.wfile.flush()
             for raw in upstream:  # HTTPResponse yields one SSE line at a time
+                _vps_track_line(full_sid, raw)
                 self.wfile.write(raw)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -2061,6 +3560,18 @@ class TerminalHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path.rstrip("/") or "/"
+        # JSON only. A page on another site can send text/plain (or a form)
+        # without a CORS preflight; it cannot send application/json.
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        why = self._untrusted(state_changing=True)
+        if why is not None or ctype != "application/json":
+            self._discard_body()   # read it, so the refusal is not a reset
+            if why is not None:
+                self._json(403, {"ok": False, "error": "forbidden: " + why})
+            else:
+                self._json(415, {"ok": False,
+                                 "error": "send Content-Type: application/json"})
+            return
         data = self._read_json_body()
         if data is None:
             return  # _read_json_body already sent a 400
@@ -2073,6 +3584,9 @@ class TerminalHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/update/skip":
             self._json(200, updater.skip_version(str(data.get("version", ""))))
+            return
+        if path == "/api/update/rollback":
+            self._json(200, updater.rollback())
             return
         if path == "/api/update/ack":
             self._json(200, updater.ack_updated())
@@ -2137,8 +3651,13 @@ class TerminalHandler(BaseHTTPRequestHandler):
             # and a default of ON silently broke both.
             auto = bool(data.get("autostart"))
             agent = data.get("agent") if auto else None
+            try:
+                name = _names().clean_name(data.get("name"))
+            except _names().BadName as e:
+                self._json(400, {"ok": False, "error": str(e)})
+                return
             if data.get("host") == "vps":
-                res = _vps_start(data.get("name"), auto, agent)
+                res = _vps_start(name, auto, agent)
                 if res.get("ok") and res.get("session"):
                     _vps_snap_add([res["session"]])
                 self._json(200, res)
@@ -2151,7 +3670,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
                                  "error": "unknown agent: %s" % agent})
                 return
             self._json(200, terminal_manager.start_session(
-                data.get("name"), autostart=auto, agent=agent))
+                name, autostart=auto, agent=agent))
             return
 
         if path == "/api/terminal/github/clone":
@@ -2185,6 +3704,15 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._json(200 if result.get("ok") else 400, result)
             return
         if path == "/api/terminal/worktree/prune-branches":
+            if data.get("host") == "vps":
+                if not _vps_enabled():
+                    self._json(404, {"ok": False, "error": "vps not configured"})
+                    return
+                body = {"repo": data.get("repo", ""),
+                        "branches": data.get("branches") or []}
+                code, res = _vps_post_full(path, body, timeout=60)
+                self._json(code or 502, res)
+                return
             result = terminal_manager.delete_worktree_branches(
                 data.get("repo", ""), data.get("branches") or [])
             self._json(200 if result.get("ok") else 400, result)
@@ -2211,7 +3739,21 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 # a worktree and its shells that nothing on this side asked to
                 # keep. Removal has the same shape - it kills sessions and
                 # deletes a checkout before it can answer.
+                if "name" in body:
+                    try:
+                        body["name"] = _names().clean_name(
+                            body["name"], allow_none=path.endswith("/add-session"))
+                    except _names().BadName as e:
+                        self._json(400, {"ok": False, "error": str(e)})
+                        return
+                closing = []
+                if path.endswith("/remove") and body.get("id"):
+                    closing = [r["id"] for r in _vps_snapshot()["sessions"]
+                               if r.get("worktree") == body["id"]]
                 code, res = _vps_post_full(path, body, timeout=_WT_TIMEOUTS[path])
+                _vps_cache_drop("/api/terminal/worktrees")
+                if path.endswith("/remove") and res.get("ok"):
+                    _vps_snap_drop(closing)
                 # Namespace whatever came back, so the frontend can switch
                 # straight to the new pane and match it to the merged listing.
                 if res.get("ok"):
@@ -2289,36 +3831,74 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 name=data.get("name")))
             return
 
-        host, real = _split_sid(data.get("sid", ""))
-        if host == "vps":
-            if not _vps_enabled():
-                self._json(404, {"ok": False, "error": "vps not configured"})
-                return
-            body = dict(data)
-            body["sid"] = real          # the box knows its own un-namespaced id
-            body.pop("host", None)
-            # uploads carry up to 5MB of base64 - give the hop more time.
-            tmo = 30 if path == "/api/terminal/upload" else None
-            t0 = time.time()
-            res = _vps_post(path, body, timeout=tmo)
-            if path == "/api/terminal/input":
-                _note_input("vps", time.time() - t0)
-            if path == "/api/terminal/stop" and res.get("ok"):
-                _vps_snap_drop([data.get("sid", "")])
-            self._json(200, res)
-            return
-
         if path == "/api/terminal/clipdebug":
             # A copy that fails leaves nothing behind to look at: the toast is
             # gone in three seconds and the page's console dies with the window.
             # This writes one line per step of a copy attempt to a file, so a
             # report of "it still does not work" can be answered by reading
-            # rather than by guessing.
+            # rather than by guessing. Always this Mac's log, whichever machine
+            # the pane's session lives on: the box has no such route (it 404s),
+            # and the copy happened here, in this window.
             try:
                 _clip_debug(data)
             except Exception:
                 pass
             self._json(200, {"ok": True})
+            return
+
+        raw_sid = data.get("sid", "")
+        if raw_sid is not None and not isinstance(raw_sid, str):
+            self._json(400, {"ok": False, "error": "sid must be text"})
+            return
+        host, real = _split_sid(raw_sid or "")
+        if host == "vps":
+            if not _vps_enabled():
+                self._json(404, {"ok": False, "error": "vps not configured"})
+                return
+            if not real:
+                # "vps:" alone. Forwarded, it becomes an empty sid on the box,
+                # and its stream would start a shell for it.
+                self._json(400, {"ok": False, "error": "no session id"})
+                return
+            if path == "/api/terminal/input":
+                # Answered at once; one worker per session forwards it in order.
+                self._json(200, _vps_input(raw_sid, data.get("data", "")))
+                return
+            if path == "/api/terminal/resize":
+                self._json(200, _vps_resize(raw_sid, data.get("cols", 80),
+                                            data.get("rows", 24), data.get("viewer", "")))
+                return
+            body = dict(data)
+            body["sid"] = real          # the box knows its own un-namespaced id
+            body.pop("host", None)
+            if path == "/api/terminal/rename":
+                try:
+                    body["name"] = _names().clean_name(
+                        body.get("name"), allow_none=False)
+                except _names().BadName as e:
+                    self._json(400, {"ok": False, "error": str(e)})
+                    return
+            # uploads carry up to 5MB of base64 - give the hop more time.
+            tmo = 30 if path == "/api/terminal/upload" else None
+            if path == "/api/terminal/scroll":
+                res = _vps_scroll(data.get("sid", ""), body)
+                if not res.get("ok"):
+                    _scroll_log(data, res)
+                self._json(200, res)
+                return
+            res = _vps_post(path, body, timeout=tmo)
+            if path in ("/api/terminal/stop", "/api/terminal/start"):
+                _vps_cache_drop("/api/terminal/worktrees")   # group membership moved
+            if path == "/api/terminal/stop" and res.get("ok"):
+                _vps_snap_drop([data.get("sid", "")])
+                _vps_forget(data.get("sid", ""))
+            if path == "/api/terminal/rename" and res.get("ok"):
+                sess = res.get("session") if isinstance(res.get("session"), dict) else {}
+                _vps_snap_rename(data.get("sid", ""), sess.get("name") or body.get("name"))
+                # The box answers with its own id; the page knows it as vps:<id>.
+                if sess.get("id") and not str(sess["id"]).startswith(SID_VPS_PREFIX):
+                    res = dict(res, session=dict(sess, id=SID_VPS_PREFIX + str(sess["id"])))
+            self._json(200, res)
             return
 
         if path == "/api/terminal/input":
@@ -2328,11 +3908,15 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._json(200, res)
             return
         if path == "/api/terminal/scroll":
-            # Negative lines is up, into tmux's history. The browser terminal
-            # has no scrollback of its own under tmux, so this is the only thing
-            # that can scroll a conversation - see scroll_session.
-            self._json(200, terminal_manager.scroll_session(
-                data.get("sid", ""), data.get("lines", 0)))
+            # Negative lines is up. The engine reads what the pane is doing and
+            # scrolls it the way it can be scrolled - tmux history, or wheel
+            # reports to a full-screen app - see scroll_session.
+            res = terminal_manager.scroll_session(
+                data.get("sid", ""), data.get("lines", 0),
+                data.get("col"), data.get("row"))
+            if not res.get("ok"):
+                _scroll_log(data, res)
+            self._json(200, res)
             return
         if path == "/api/terminal/resize":
             self._json(200, terminal_manager.resize_session(
@@ -2358,10 +3942,38 @@ class TerminalHandler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
 
+# Every port this process listens on (main window, pop-outs, tests): a page
+# served from any of them is this app's own page.
+_OWN_PORTS = set()
+_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
+# GETs that do something, so they get the same origin check as a POST: a stream
+# attaches a view (and with no sid starts a shell), a window port opens a
+# listener, and force=1 sends the update and sign-in checks out.
+_STATE_GETS = frozenset(("/api/window/port", "/api/terminal/stream",
+                         "/api/terminal/stream-multi", "/api/update/status",
+                         "/api/update/box",
+                         "/api/setup/state"))
+
+
+def _host_name(value):
+    """'127.0.0.1:8722' -> '127.0.0.1', '[::1]:8722' -> '[::1]', lower case."""
+    v = (value or "").strip().lower()
+    if v.startswith("["):
+        return v[:v.find("]") + 1]
+    return v.rsplit(":", 1)[0]
+
+
+def _own_origins(this_port):
+    ports = _OWN_PORTS | {this_port}
+    return {"http://%s:%d" % (h, p) for h in ("127.0.0.1", "localhost") for p in ports}
+
+
 def _make_server(port):
     """A loopback-only threaded HTTP server. Threaded so an open SSE stream
     never blocks other requests (input/resize/stop must land while streaming)."""
-    return ThreadingHTTPServer(("127.0.0.1", port), TerminalHandler)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), TerminalHandler)
+    _OWN_PORTS.add(httpd.server_address[1])
+    return httpd
 
 
 # ── a port of its own for each pop-out window ──────────────────────────────
@@ -2441,6 +4053,15 @@ def _save_mirror():
     os.replace(tmp, _mirror_path())
 
 
+_MIRROR_GONE_AFTER = 7 * 24 * 3600   # a box session missing this long is let go
+_MIRROR_GHOST_FOR = 90 * 24 * 3600   # ...but what we last wrote is remembered this long
+# What a let-go entry keeps: enough to know the local transcript is still the
+# one WE wrote, so a session that reappears resumes mirroring instead of being
+# taken for "continued on this Mac" and frozen.
+_GHOST_KEYS = ("realid", "claude_id", "local_stamp", "mirrored_at", "local_cwd",
+               "name", "agent", "box_cwd", "missing_since")
+
+
 def _mirror_once():
     """Copy the conversation of every live box session that has moved on."""
     snap = _vps_snapshot()
@@ -2458,15 +4079,47 @@ def _mirror_once():
             e = _mirror.get(real) or {"realid": real}
             e.update({"name": s.get("name", ""), "agent": s.get("agent", ""),
                       "box_cwd": ccwd, "last_seen": now})
+            e.pop("missing_since", None)
+            e.pop("gone_at", None)
+            # "Let go" while the box was down only hides the offer for that
+            # outage: the box answering again is the moment to take it back,
+            # so mirroring carries on and the next outage offers it again.
+            e.pop("dismissed_at", None)
+            # Continued on this Mac: from then on the Mac's copy is the one
+            # being written to, and the box's must never be copied over it.
+            # A conversation the box has since moved to a NEW id is a new
+            # conversation, and mirroring it again is safe.
+            if e.get("continued_locally") and e.get("claude_id") == cid:
+                _mirror[real] = e
+                continue
+            if e.get("claude_id") != cid:
+                e.pop("continued_locally", None)
+                e.pop("continued_sid", None)
+                e.pop("local_stamp", None)
             due = (e.get("claude_id") != cid
                    or now - e.get("mirrored_at", 0) >= _MIRROR_EVERY)
             e["claude_id"] = cid
             _mirror[real] = e
+            stamp = e.get("local_stamp")
+            mirrored_before = bool(e.get("mirrored_at"))
         if not due:
             continue
         local_cwd = _map_path_from_vps(ccwd)
         if not local_cwd or not os.path.isdir(local_cwd):
             continue                # no folder here to continue it in
+        dest_dir = os.path.expanduser("~/.claude/projects/" + _project_slug(local_cwd))
+        dest = os.path.join(dest_dir, cid + ".jsonl")
+        # A file that is not exactly what we last wrote has been written to on
+        # this Mac (a `claude --resume` here appends to the same file). Never
+        # clobber it: the box's copy goes beside it and mirroring stops.
+        before = _file_stamp(dest)
+        if stamp is not None:
+            clobber_risk = before is not None and before != stamp
+        else:
+            # No stamp: either an entry from before stamps (we wrote that file,
+            # so it is ours to refresh), or one we never mirrored, in which
+            # case a file already there is somebody else's.
+            clobber_risk = before is not None and not mirrored_before
         remote = "%s/.claude/projects/%s/%s.jsonl" % (
             _VPS_HOME, _project_slug(ccwd), cid)
         # A long conversation is megabytes; give it more than a control call.
@@ -2474,20 +4127,60 @@ def _mirror_once():
                               timeout=60)
         if not data or data.lstrip()[:1] != b"{" or b'"error"' in data[:40]:
             continue
-        dest_dir = os.path.expanduser("~/.claude/projects/" + _project_slug(local_cwd))
         os.makedirs(dest_dir, exist_ok=True)
-        dest = os.path.join(dest_dir, cid + ".jsonl")
+        # The fetch can take a minute, and a session continued here in the
+        # meantime writes to `dest` (or was just tombstoned). So the new copy
+        # goes to a temp file first, and only then - with the file and the
+        # tombstone checked again, as late as possible - replaces `dest`. Any
+        # change at all since the first look is the clobber case.
         tmp = dest + ".mts-tmp"
         with open(tmp, "wb") as f:
             f.write(data)
-        os.replace(tmp, dest)
+            f.flush()
+            os.fsync(f.fileno())
         with _mirror_lock:
-            _mirror[real].update({"mirrored_at": now, "local_cwd": local_cwd})
+            e = _mirror.get(real) or {}
+            tomb = bool(e.get("continued_locally"))
+            if not (clobber_risk or tomb) and _file_stamp(dest) == before:
+                os.replace(tmp, dest)
+                e.update({"mirrored_at": now, "local_cwd": local_cwd,
+                          "local_stamp": _file_stamp(dest)})
+                _mirror[real] = e
+                continue
+        aside = dest + ".from-vps"
+        os.replace(tmp, aside)
+        with _mirror_lock:
+            if real in _mirror:
+                _mirror[real].update({"continued_locally": True,
+                                      "kept_aside": aside, "local_cwd": local_cwd})
     with _mirror_lock:
-        # A box session that is gone while the box answers was closed there.
-        for real in [r for r in _mirror if r not in live]:
-            _mirror.pop(real)
+        # A box session missing from the listing while the box answers may be
+        # closed there - or the box just rebooted, and its lifeboat will bring
+        # it back under the same id and conversation. So it is only marked,
+        # never offered to continue here while missing, and let go after a week.
+        for real in list(_mirror):
+            if real in live:
+                continue
+            e = _mirror[real]
+            e.setdefault("missing_since", now)
+            if e.get("gone_at"):
+                if now - e["gone_at"] > _MIRROR_GHOST_FOR:
+                    _mirror.pop(real)
+            elif now - e["missing_since"] > _MIRROR_GONE_AFTER:
+                # Let go, but as a ghost that remembers what we last wrote.
+                ghost = {k: e[k] for k in _GHOST_KEYS if k in e}
+                ghost["gone_at"] = now
+                _mirror[real] = ghost
         _save_mirror()
+
+
+def _file_stamp(path):
+    """[size, mtime_ns] of a file, or None when it is not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
 
 
 def _vps_down_for():
@@ -2506,7 +4199,10 @@ def _vps_continuable():
     if _vps_down_for() < _VPS_DOWN_AFTER:
         return []
     with _mirror_lock:
-        rows = [dict(e) for e in _mirror.values() if e.get("mirrored_at")]
+        rows = [dict(e) for e in _mirror.values()
+                if e.get("mirrored_at") and not e.get("continued_locally")
+                and not e.get("missing_since") and not e.get("dismissed_at")
+                and not e.get("gone_at")]
     for e in rows:
         e["sid"] = SID_VPS_PREFIX + e["realid"]
         e["host"] = "vps"
@@ -2515,10 +4211,20 @@ def _vps_continuable():
 
 
 def _continue_vps_here(realid):
+    # The tombstone goes down BEFORE the local Claude starts writing to the
+    # transcript, under the lock the mirror checks it under, so a mirror pass
+    # already in flight can never replace the file under the continued session.
+    # A tombstone, not a removal: the box may well come back with this very
+    # session (it is usually the Mac that was offline), and a fresh entry would
+    # copy the box's transcript over the one being continued here.
     with _mirror_lock:
         e = dict(_mirror.get(realid) or {})
-    if not e.get("mirrored_at"):
-        return {"ok": False, "error": "no copy of that conversation on this Mac"}
+        if not e.get("mirrored_at"):
+            return {"ok": False, "error": "no copy of that conversation on this Mac"}
+        if e.get("continued_locally"):
+            return {"ok": False, "error": "that conversation is already continued on this Mac"}
+        _mirror[realid].update({"continued_locally": True, "continued_at": time.time()})
+        _save_mirror()
     agent = "claude"
     res = terminal_manager.start_session(
         (e.get("name") or "VPS session") + " (from VPS)",
@@ -2528,10 +4234,14 @@ def _continue_vps_here(realid):
             "the machine this session ran on went down mid-turn",
             "the VPS went down, and this is your conversation continued on the Mac"),
         send_brief=False)
-    if res.get("ok"):
-        with _mirror_lock:
-            _mirror.pop(realid, None)
-            _save_mirror()
+    with _mirror_lock:
+        if realid in _mirror:
+            if res.get("ok"):
+                _mirror[realid]["continued_sid"] = (res.get("session") or {}).get("id", "")
+            else:                       # nothing started: offer it again
+                _mirror[realid].pop("continued_locally", None)
+                _mirror[realid].pop("continued_at", None)
+        _save_mirror()
     return res
 
 
@@ -2540,7 +4250,18 @@ def lifeboat_state():
     out = {"ok": True, "local": lifeboat.lost() if lifeboat else [],
            "vps": [], "vps_down": _vps_continuable()}
     if _vps_enabled() and _vps_snapshot()["online"]:
-        res = _vps_get("/api/terminal/lifeboat")
+        code, res = _vps_get_full("/api/terminal/lifeboat")
+        # The page holds on to a vps: session's folder and place until the box's
+        # own lifeboat has answered: `vps_known` says it has. Only an explicit
+        # ready:true counts. A box too old to have a lifeboat (404) or to say
+        # `ready` never lets the page prune folders: keeping a folder entry too
+        # long costs nothing, losing one is what the lifeboat promises not to.
+        out["vps_known"] = bool(code == 200 and (res or {}).get("ok")
+                                and (res or {}).get("ready") is True)
+        # 404: a box too old to have a lifeboat; `unavailable`: one whose
+        # lifeboat failed to start. Either way the page says so.
+        if code == 404 or (code == 200 and (res or {}).get("unavailable")):
+            out["vps_unsupported"] = True
         for e in (res or {}).get("local", []) if (res or {}).get("ok") else []:
             e = dict(e)
             e["realid"] = e["sid"]
@@ -2568,8 +4289,13 @@ def lifeboat_restore(sids, dismiss=False):
         # `moved` tells the page which old id became which, for its folders.
         for real in vps:
             if dismiss:
+                # Hidden until the box is next seen, never forgotten: dropping
+                # the entry lost what we last wrote, so when the box came back
+                # the local copy looked like somebody else's and mirroring of
+                # that conversation stopped for good.
                 with _mirror_lock:
-                    _mirror.pop(real, None)
+                    if real in _mirror:
+                        _mirror[real]["dismissed_at"] = time.time()
                     _save_mirror()
                 continue
             res = _continue_vps_here(real)
@@ -2580,9 +4306,33 @@ def lifeboat_restore(sids, dismiss=False):
                                       "error": res.get("error", "")})
     else:
         res = _vps_post("/api/terminal/lifeboat/" + ("dismiss" if dismiss else "restore"),
-                        {"sids": vps}, timeout=30)
-        out["restored"] += [SID_VPS_PREFIX + r for r in res.get("restored", [])]
-        out["failed"] += res.get("failed", []) if res.get("ok") is False else []
+                        {"sids": vps}, timeout=30) or {}
+        restored = [r for r in res.get("restored", []) or [] if isinstance(r, str)]
+        out["restored"] += [SID_VPS_PREFIX + r for r in restored]
+        # The page sent vps: ids and matches failures against them, so they go
+        # back under the same names.
+        failed = []
+        for f in res.get("failed", []) or []:
+            f = dict(f) if isinstance(f, dict) else {"sid": str(f)}
+            if f.get("sid") and not str(f["sid"]).startswith(SID_VPS_PREFIX):
+                f["sid"] = SID_VPS_PREFIX + str(f["sid"])
+            failed.append(f)
+        # No answer, or one that names neither outcome (a 404 from a box with
+        # no lifeboat, a transport error): nothing was restored, and every
+        # session sent is a failure - never a silent "Restored 0".
+        answered = {f.get("sid") for f in failed} | {SID_VPS_PREFIX + r for r in restored}
+        if "restored" in res or "failed" in res:
+            if not dismiss:
+                # Answered, but left some out: those were not restored either.
+                for real in vps:
+                    if SID_VPS_PREFIX + real not in answered:
+                        failed.append({"sid": SID_VPS_PREFIX + real,
+                                       "error": "the box did not restore it"})
+        elif not (dismiss and res.get("ok") is True):
+            why = res.get("error") or "the box did not answer"
+            for real in vps:
+                failed.append({"sid": SID_VPS_PREFIX + real, "error": why})
+        out["failed"] += failed
     out["ok"] = not out["failed"]
     return out
 
@@ -2621,6 +4371,51 @@ def _import_manager():
     import terminal_manager as tm
     terminal_manager = tm
     return tm
+
+
+def _selftest_isolate():
+    """Point a selftest at a tmux server, logs and config of its own.
+
+    Called before terminal_manager is imported. A selftest starts, types into
+    and stops sessions, so on the user's live -L mlsterm server it would be
+    working on their real ones: an explicit MTS_TMUX_SOCKET=mlsterm is refused,
+    and with none set the run gets a unique socket that is killed at exit.
+    """
+    import atexit
+    import tempfile
+    sock = os.environ.get("MTS_TMUX_SOCKET") or ""
+    if sock == "mlsterm":
+        print("selftest REFUSED: MTS_TMUX_SOCKET=mlsterm is the live server; "
+              "unset it or name a scratch socket", file=sys.stderr)
+        return False
+    if not sock:
+        sock = "mlsterm-selftest-%d" % os.getpid()
+        os.environ["MTS_TMUX_SOCKET"] = sock
+
+        def _kill():
+            tm = terminal_manager
+            if tm is not None and tm.TMUX_SOCKET == sock:
+                tm._tmux("kill-server")
+            try:
+                os.remove(os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp",
+                                       "tmux-%d" % os.getuid(), sock))
+            except OSError:
+                pass
+        atexit.register(_kill)
+    if not os.environ.get("MTS_LOG_DIR"):
+        os.environ["MTS_LOG_DIR"] = tempfile.mkdtemp(prefix="mts-selftest-logs-")
+    global LAT_LOG, CLIP_LOG, SCROLL_LOG
+    LAT_LOG = os.path.join(os.environ["MTS_LOG_DIR"], "mattdaemon-latency.log")
+    CLIP_LOG = os.path.join(os.environ["MTS_LOG_DIR"], "mattdaemon-clip.log")
+    SCROLL_LOG = os.path.join(os.environ["MTS_LOG_DIR"], "mattdaemon-scroll.log")
+    if not os.environ.get("MTS_CONFIG"):
+        os.environ["MTS_CONFIG"] = os.path.join(
+            tempfile.mkdtemp(prefix="mts-selftest-cfg-"), "mts-config.json")
+    for var, sub in (("MATTDAEMON_UPDATES_DIR", "updates"),
+                     ("MATTDAEMON_BUGS_DIR", "bugs"),
+                     ("MTS_WORKTREE_ROOT", "worktrees")):
+        os.environ.setdefault(var, os.path.join(os.environ["MTS_LOG_DIR"], sub))
+    return True
 
 
 def _run_selftest():
@@ -3175,6 +4970,10 @@ def main():
                         help="summarise the typing-latency log (default: last 7 "
                              "days), then exit (read-only)")
     args = parser.parse_args()
+    if (args.selftest or args.selftest_multi or args.selftest_setup
+            or args.selftest_handover):
+        if not _selftest_isolate():
+            sys.exit(2)
     if args.latency_report is not None:
         print(latency_report(args.latency_report))
         sys.exit(0)

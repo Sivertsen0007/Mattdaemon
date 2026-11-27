@@ -17,6 +17,14 @@ side, off what the loop itself does:
                    forward on every tick, and the next fire time is worked out
                    from it.
   CronDelete       the loop is over; forget it and go honestly idle.
+  SessionStart     a new conversation (startup, /clear, resume): Claude's
+                   session-only crons died with the old one and no CronDelete
+                   ever fired, so the remembered loop is forgotten here. Not on
+                   `compact`, which keeps the same process and its crons.
+
+The remembered entry also carries the Claude session_id that booked it, and is
+only rolled forward for that same conversation: a hook that missed the
+SessionStart (an older settings.json) still cannot re-arm a loop that is gone.
 
 The stamp is a DEADLINE, never a flag: a loop that dies, crashes or is killed
 stops refreshing it and the session goes green on its own. Nothing here can
@@ -69,22 +77,32 @@ def state_path(sess):
     return os.path.join(STATE_DIR, "%s.json" % sess.replace("/", "_"))
 
 
-def remember(sess, cron):
+def remember(sess, cron, conv=""):
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(state_path(sess), "w") as fh:
-            json.dump({"cron": cron, "at": time.time()}, fh)
+            json.dump({"cron": cron, "at": time.time(), "session_id": conv}, fh)
     except OSError:
         pass
 
 
-def recall(sess):
+def recall(sess, conv=""):
+    """The remembered cron for this tmux session, or "".
+
+    Only for the conversation that booked it: an entry with no session_id
+    (written before it was stored) or another one belongs to a loop whose crons
+    died with that conversation, and is forgotten on sight. The deadline that
+    loop last armed is left to lapse on its own: this tick may already have
+    armed a new ScheduleWakeup loop in the new conversation."""
     try:
         with open(state_path(sess)) as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return ""
     if time.time() - float(data.get("at") or 0) > STATE_MAX_AGE:
+        return ""
+    if not conv or str(data.get("session_id") or "") != conv:
+        forget(sess)
         return ""
     return str(data.get("cron") or "")
 
@@ -179,6 +197,13 @@ def main():
 
     tool = payload.get("tool_name") or ""
     args = payload.get("tool_input") or {}
+    conv = str(payload.get("session_id") or "")
+
+    if event == "SessionStart":
+        if payload.get("source") != "compact":
+            forget(sess)
+            disarm()
+        return
 
     if event == "PostToolUse" and tool == "ScheduleWakeup":
         if args.get("stop"):
@@ -198,7 +223,7 @@ def main():
         when = next_fire(cron)
         if when:
             if args.get("recurring", True):
-                remember(sess, cron)
+                remember(sess, cron, conv)
             arm(when + MARGIN)
         return
 
@@ -211,7 +236,7 @@ def main():
     # Rolling the stamp forward there is what keeps the gap between ticks yellow
     # without the loop having to say anything.
     if event in ("UserPromptSubmit", "Stop"):
-        cron = recall(sess)
+        cron = recall(sess, conv)
         if not cron:
             return
         when = next_fire(cron)

@@ -26,8 +26,8 @@ sys.path.insert(0, HERE)
 # Imported first: test_focus points MTS_TMUX_SOCKET at its own socket on import.
 from test_focus import _chromium  # noqa: E402
 
-SOCKET = "mlsterm-folders-test"
-os.environ["MTS_TMUX_SOCKET"] = SOCKET
+import testenv  # noqa: E402
+SOCKET = testenv.isolate("folders")          # never the live -L mlsterm
 
 passed = failed = 0
 
@@ -294,4 +294,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    testenv.exit(main())

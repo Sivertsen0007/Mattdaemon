@@ -78,6 +78,7 @@ def _went_down_with_machine(e, boot):
 
 
 _lock = threading.Lock()
+_ready = False          # one listing has been folded in since start
 _record = {}            # sid -> entry
 _seen_live = set()      # sids this process has seen alive
 _path = None
@@ -122,6 +123,7 @@ def _headline(webneed):
 
 def snapshot_once():
     """Fold one tmux listing into the record and write it. Safe to call often."""
+    global _ready
     answered, live = _tm._list_sessions_raw()
     now = time.time()
     with _lock:
@@ -177,6 +179,14 @@ def snapshot_once():
             if now - e["lost_at"] > KEEP_LOST:
                 _record.pop(sid, None)
         _save()
+        if answered:
+            _ready = True
+
+
+def ready():
+    """True once lost() can be trusted: right after a start (a reboot) the
+    record has not been compared with tmux yet, so it lists nothing lost."""
+    return _ready
 
 
 def forget(sid):
@@ -199,6 +209,26 @@ def lost():
     return out
 
 
+def _worktree_gone(wt_id):
+    """Why a session of worktree `wt_id` cannot come back, or "" if it can.
+
+    Its checkout is the only place it may run: start_session falls back to the
+    main folder for a cwd that is missing, which would put an agent briefed
+    "never touch the main checkout" straight into it."""
+    if not wt_id:
+        return ""
+    tw = getattr(_tm, "terminal_worktree", None)
+    if tw is None:
+        return ""
+    try:
+        if tw.exists(wt_id):
+            return ""
+    except Exception:
+        pass
+    return ("its worktree folder (%s) is gone, so it was not restored; it would "
+            "have started in the main checkout instead" % wt_id)
+
+
 def restore(sids=None):
     """Start lost sessions again, each under its old id. sids=None means all."""
     want = None if sids is None else set(sids)
@@ -211,6 +241,16 @@ def restore(sids=None):
             cwd = e.get("cwd") if e.get("cwd") and os.path.isdir(e["cwd"]) else None
         resume = e.get("claude_id") or None
         agent = e.get("agent") or ("claude" if resume else None)
+        why = _worktree_gone(e.get("worktree"))
+        if why:
+            failed.append({"sid": e["sid"], "error": why})
+            continue
+        # An extra account removed since: its conversation is still Claude's,
+        # so it comes back on the main account rather than never at all.
+        spec_of = getattr(_tm, "agent_spec", None)
+        if agent and resume and spec_of and spec_of(agent) is None \
+                and agent.startswith("claude"):
+            agent = "claude"
         res = _tm.start_session(
             sid=e["sid"], name=e.get("name") or None, cwd=cwd,
             worktree=e.get("worktree") or None,

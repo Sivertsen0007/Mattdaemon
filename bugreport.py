@@ -21,9 +21,15 @@ import urllib.error
 import urllib.request
 
 BUG_URL = os.environ.get("MATTDAEMON_BUG_URL", "https://hub.mlmediahub.com/mattdaemon/bugs")
-LATENCY_LOG = os.path.expanduser("~/Library/Logs/mattdaemon-latency.log")
+LATENCY_LOG = os.path.join(os.environ.get("MTS_LOG_DIR") or os.path.expanduser("~/Library/Logs"),
+                           "mattdaemon-latency.log")
 LATENCY_LINES = 60                  # about the last hour
 OUTBOX_MAX = 20
+# A desk that answers 200 but {"ok": false} read the report and turned it down.
+# Unlike a 4xx that may be a passing fault on its side, so it gets a few more
+# goes, then the report is set aside in outbox/failed/ instead of being posted
+# every 30 minutes for ever.
+OK_FALSE_TRIES = 3
 TIMEOUT = 25
 
 _send_lock = threading.Lock()
@@ -101,7 +107,9 @@ def build(page_data, sessions=None):
 
 
 def _post(report):
-    body = json.dumps(report).encode("utf-8")
+    # Keys starting with "_" are the outbox's own bookkeeping, not the report.
+    body = json.dumps({k: v for k, v in report.items()
+                       if not k.startswith("_")}).encode("utf-8")
     req = urllib.request.Request(BUG_URL, data=body, method="POST", headers={
         "Content-Type": "application/json",
         # The hub tunnel turns urllib's default User-Agent away (see
@@ -173,6 +181,17 @@ def flush_outbox():
             if res.get("ok"):
                 os.remove(path)
                 sent += 1
+                continue
+            tries = int(report.get("_refused") or 0) + 1
+            if tries >= OK_FALSE_TRIES:
+                failed = os.path.join(os.path.dirname(path), "failed")
+                os.makedirs(failed, exist_ok=True)
+                os.replace(path, os.path.join(failed, os.path.basename(path)))
+                continue
+            report["_refused"] = tries
+            with open(path + ".tmp", "w") as f:
+                json.dump(report, f)
+            os.replace(path + ".tmp", path)
     return sent
 
 

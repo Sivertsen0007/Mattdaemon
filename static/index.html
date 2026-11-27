@@ -9,7 +9,16 @@
 <script src="/static/vendor/addon-fit.js"></script>
 <script src="/static/vendor/addon-web-links.js"></script>
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap');
+  /* The two typefaces ship inside the app (static/vendor/fonts, SIL OFL 1.1),
+     so an offline Mac draws the same page and no launch asks Google for them. */
+  @font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:400;font-display:swap;
+    src:url('/static/vendor/fonts/JetBrainsMono-Regular.woff2') format('woff2')}
+  @font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:500;font-display:swap;
+    src:url('/static/vendor/fonts/JetBrainsMono-Medium.woff2') format('woff2')}
+  @font-face{font-family:'JetBrains Mono';font-style:normal;font-weight:600 700;font-display:swap;
+    src:url('/static/vendor/fonts/JetBrainsMono-Bold.woff2') format('woff2')}
+  @font-face{font-family:'Inter';font-style:normal;font-weight:100 900;font-display:swap;
+    src:url('/static/vendor/fonts/InterVariable.woff2') format('woff2')}
 
   :root{
     --bg:#0b0b0c; --surface:#151517; --surface2:#101012; --border:#242427;
@@ -63,13 +72,13 @@
   .ctx .k{width:14px;text-align:center;opacity:.8}
 
   /* ---- confirm modal (custom - WKWebView suppresses window.confirm) ---- */
-  .modal-backdrop{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.55);
+  .modal-backdrop{position:fixed;inset:0;z-index:220;background:rgba(0,0,0,.55);
     display:none;align-items:center;justify-content:center}
   .modal-backdrop.open{display:flex}
   /* The confirm is always the last word, so it sits above every other sheet.
      At equal z-index the one later in the document won, which put it BEHIND the
      worktree form and left its buttons unclickable. */
-  #confirmBackdrop{z-index:140}
+  #confirmBackdrop{z-index:240}   /* above the sheets (200) and other modals */
   .modal{background:#161617;border:1px solid var(--border);border-radius:12px;padding:20px 20px 16px;
     width:340px;max-width:90vw;box-shadow:0 24px 70px rgba(0,0,0,.6);font-family:'JetBrains Mono',monospace}
   .modal-title{font-size:14px;font-weight:600;color:var(--ink);margin-bottom:9px}
@@ -163,7 +172,8 @@
   .sess-section.sec-wt:hover .sec-host{color:var(--ink)}
   /* The branch takes its own line under the name. Side by side in a 216px rail
      the two fight, and the name - the thing you pick a group by - is what loses. */
-  .sess-section .sec-branch{flex:0 0 100%;max-width:100%;margin:1px 0 0 16px;
+  .sess-section .sec-branch{flex:0 0 calc(100% - 16px);max-width:calc(100% - 16px);min-width:0;
+    margin:1px 0 0 16px;box-sizing:border-box;
     text-transform:none;letter-spacing:0;font-weight:500;font-size:10px;
     color:var(--inkDim);font-family:'JetBrains Mono',monospace;overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
@@ -184,6 +194,9 @@
 
   /* ---- the new-worktree form, in the confirm modal's clothes ---- */
   .wt-field{margin-bottom:12px}
+  .wt-branch{margin-top:5px;min-height:14px;font:11px/1.4 'JetBrains Mono',monospace;color:var(--inkDim);
+    overflow-wrap:anywhere}
+  .wt-branch.warn{color:var(--stWorking)}
   .wt-field label{display:block;font-size:10px;font-weight:600;letter-spacing:.12em;
     text-transform:uppercase;color:var(--inkDim);margin-bottom:5px}
   .wt-field input{width:100%;box-sizing:border-box;background:#0f0f10;border:1px solid var(--border);
@@ -426,6 +439,82 @@
   .linkish{background:transparent;border:0;color:var(--inkMute);text-decoration:underline;
     font-family:'JetBrains Mono',monospace;font-size:11.5px;cursor:pointer;padding:0}
   .linkish:hover{color:var(--ink)}
+
+  /* ---- version label (sidebar footer) + Settings > About & updates ---- */
+  :root{--brass:#d9b35c;--brassDim:#6b5a2a;--brassBg:#17140b}
+  .ver-label{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;
+    margin-top:6px;padding:3px 0;background:transparent;border:0;border-radius:5px;cursor:pointer;
+    font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:.04em;color:var(--inkDim)}
+  .ver-label:hover{color:var(--inkMute);background:#151517}
+  .ver-dot{display:none;width:6px;height:6px;border-radius:50%;background:var(--brass);
+    box-shadow:0 0 6px rgba(217,179,92,.55);font-style:normal}
+  .has-update .ver-dot{display:inline-block}
+  .set-nav .ver-dot{margin-left:7px;vertical-align:1px}
+
+  .sheet .card.set-card{max-width:780px;height:min(620px,calc(100vh - 52px))}
+  .set-wrap{flex:1;min-height:0;display:flex;border-top:1px solid var(--border)}
+  .set-nav{flex:none;width:168px;padding:12px 8px;border-right:1px solid var(--border);
+    background:var(--surface2);display:flex;flex-direction:column;gap:2px}
+  .set-nav button{display:flex;align-items:center;text-align:left;background:transparent;border:0;
+    color:var(--inkMute);font-family:'JetBrains Mono',monospace;font-size:12px;padding:8px 10px;
+    border-radius:6px;cursor:pointer}
+  .set-nav button:hover{background:#1c1c1f;color:var(--ink)}
+  .set-nav button.on{background:#202023;color:var(--ink)}
+  .set-body{padding:18px 22px 20px}
+  .set-pane{display:none}
+  .set-pane.on{display:block}
+
+  .about{display:flex;align-items:center;gap:13px}
+  .about-mark{width:40px;height:40px;flex:none;border-radius:10px;background:#f2f2f3;color:#0b0b0c;
+    display:flex;align-items:center;justify-content:center;font:700 19px 'JetBrains Mono',monospace}
+  .about-name{font-size:14px;font-weight:600}
+  .about-ver{font-family:'JetBrains Mono',monospace;font-size:12.5px;color:var(--inkMute);margin-left:6px}
+  .about-sub{font-family:'JetBrains Mono',monospace;font-size:11.5px;color:var(--inkMute);margin-top:4px;min-height:16px}
+
+  .upd-check{display:flex;align-items:center;gap:12px}
+  .upd-btn{display:inline-flex;align-items:center;gap:8px}
+  .upd-btn .spin{display:none}
+  .upd-btn.busy .spin{display:inline-block}
+  .spin{width:12px;height:12px;flex:none;border-radius:50%;border:2px solid rgba(11,11,12,.25);
+    border-top-color:#0b0b0c;animation:spin .7s linear infinite}
+  .spin.light{border-color:rgba(242,242,243,.18);border-top-color:var(--ink)}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .upd-when{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--inkDim)}
+  .upd-result{margin-top:12px}
+  .upd-result:empty{display:none}
+  .ur-line{display:flex;align-items:center;gap:9px;font-size:12.5px;line-height:1.5}
+  .ur-line .ur-sub{color:var(--inkMute);font-family:'JetBrains Mono',monospace;font-size:11px}
+  .ur-ok{color:var(--ink)}
+  .ur-tick{width:18px;height:18px;flex:none;border-radius:50%;background:rgba(62,201,122,.14);
+    color:var(--green);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700}
+  .ur-err{color:var(--red);font-size:12.5px;line-height:1.5;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .ur-checking{color:var(--inkMute);font-family:'JetBrains Mono',monospace;font-size:12px;display:flex;align-items:center;gap:9px}
+  .ur-card{border:1px solid var(--brassDim);background:var(--brassBg);border-radius:10px;padding:13px 14px}
+  .ur-card.bad{border-color:#5a2422;background:#1a0e0e}
+  .ur-card .ur-title{display:flex;align-items:center;gap:8px;font-weight:600;font-size:13.5px}
+  .ur-card .ur-title .ver-dot{display:inline-block}
+  .ur-card .ur-tag{font:500 10.5px 'JetBrains Mono',monospace;padding:1px 6px;border-radius:4px;
+    background:#2a2410;color:#e0c068;margin-left:4px}
+  .ur-card .ur-sub{color:var(--inkMute);font-size:11.5px;margin:3px 0 10px}
+  .ur-notes{white-space:pre-wrap;background:var(--surface2);border:1px solid var(--border);border-radius:7px;
+    padding:8px 10px;max-height:190px;overflow:auto;font-size:12px;line-height:1.45;color:var(--ink)}
+  .ur-acts{display:flex;align-items:center;gap:8px;margin-top:11px;flex-wrap:wrap}
+  .ur-acts .linkish{margin-left:auto}
+  .ur-msg{font-size:11.5px;color:var(--inkMute);margin-top:9px;font-family:'JetBrains Mono',monospace;line-height:1.5}
+  .ur-msg.bad{color:var(--red)}
+  .ur-msg.good{color:var(--green)}
+  .ur-confirm{margin-top:10px;padding:10px 11px;border:1px solid var(--border);border-radius:8px;
+    background:var(--surface2);font-size:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .ur-confirm span{flex:1;min-width:180px}
+  .ur-bar{height:4px;border-radius:2px;background:var(--surface2);margin-top:10px;overflow:hidden}
+  .ur-bar i{display:block;height:100%;width:0;background:var(--green);transition:width .2s}
+  .ur-log{margin-top:8px;font:11px/1.5 'JetBrains Mono',monospace;color:var(--inkMute);white-space:pre-wrap;
+    background:#0b0b0c;border:1px solid var(--border);border-radius:6px;padding:7px 9px;max-height:120px;overflow:auto}
+  .skel{display:block;height:12px;border-radius:4px;background:linear-gradient(90deg,#1a1a1d 0%,#242427 50%,#1a1a1d 100%);
+    background-size:200% 100%;animation:skel 1.2s ease-in-out infinite}
+  .skel-row{height:58px;border-radius:9px;margin-bottom:9px}
+  .skel.inline{display:inline-block;width:110px;vertical-align:middle}
+  @keyframes skel{0%{background-position:200% 0}100%{background-position:-200% 0}}
   /* ---- lifeboat: sessions lost with the machine, offered back ---- */
   .lifeboat{display:none;margin:0 0 8px;padding:9px 10px;border:1px solid #6b5a2a;
     border-radius:7px;background:#17140b;font:12px/1.4 'JetBrains Mono',monospace;color:var(--ink)}
@@ -516,7 +605,7 @@
     overflow-x:auto;scrollbar-width:none}
   .strip::-webkit-scrollbar{display:none}
   body.focus .strip{display:flex}
-  .strip-item{flex:0 0 auto;align-self:stretch;min-width:200px;max-width:320px;display:flex;flex-direction:column;
+  .strip-item{flex:1 1 200px;align-self:stretch;min-width:0;max-width:320px;display:flex;flex-direction:column;
     gap:3px;padding:7px 10px;border:1px solid var(--border);border-radius:9px;
     background:var(--surface);cursor:pointer;text-align:left;font:inherit;color:inherit}
   .strip-item:hover{border-color:#3a3a3f;background:#1a1a1d}
@@ -549,9 +638,9 @@
   .k-stuck{color:var(--stOffline)}
   .k-done{color:var(--stIdle)}
   .k-published{color:#c8a2ff}
-  .strip-foot{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 4px;
+  .strip-foot{flex:0 1 auto;min-width:0;display:block;padding:0 4px;
     font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--inkDim);
-    white-space:nowrap;align-self:center}
+    white-space:nowrap;align-self:center;overflow:hidden;text-overflow:ellipsis}
   .strip-empty{align-self:center;font-family:'JetBrains Mono',monospace;font-size:11px;
     color:var(--inkDim);padding:8px 4px}
 
@@ -593,6 +682,13 @@
     justify-content:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:11.5px;
     color:var(--inkDim);text-align:center;padding:14px;pointer-events:none}
   .tile .empty .big{font-size:20px;opacity:.5}
+  /* One empty-state text at a time: an empty wall says it once, centred. */
+  .term.wall-empty .tile .empty{visibility:hidden}
+  /* A pane whose shell exited: the last screen stays readable under a band. */
+  .tile .ended-band{position:absolute;left:0;right:0;bottom:0;padding:6px 10px;
+    background:rgba(20,20,22,.92);border-top:1px solid var(--border);color:var(--inkMute);
+    font-family:'JetBrains Mono',monospace;font-size:11px;pointer-events:none}
+  .tile.ended .tile-head .nm{color:var(--inkDim)}
 
   /* layout picker in the top bar */
   .layouts{display:flex;gap:5px}
@@ -652,6 +748,7 @@
         <button class="tb-btn sb-reconnect" id="btnReload">&#8635; Reconnect</button>
         <button class="tb-btn gear" id="btnSettings" title="Settings - folder, Claude account, VPS">&#9881;</button>
       </div>
+      <button class="ver-label" id="verLabel" title="Mattdaemon version - About &amp; updates"><span id="verText">v</span><i class="ver-dot"></i></button>
     </aside>
 
     <!-- terminal -->
@@ -675,7 +772,7 @@
       </div>
       <div class="strip" id="strip"></div>
       <div class="term grid" id="term" data-layout="1">
-        <div class="placeholder" id="termPlaceholder">No session &mdash; create one to begin.</div>
+        <div class="placeholder" id="termPlaceholder">No session - create one to begin.</div>
         <div class="warm-hold" id="warmHold" aria-hidden="true"></div>
       </div>
     </div>
@@ -751,7 +848,8 @@
     <div class="wt-folder" id="wtFolder"></div>
     <div class="wt-field">
       <label for="wtName">Name</label>
-      <input type="text" id="wtName" placeholder="email fix" autocomplete="off" spellcheck="false">
+      <input type="text" id="wtName" placeholder="email fix" autocomplete="off" spellcheck="false" maxlength="60">
+      <div class="wt-branch" id="wtBranch" aria-live="polite"></div>
     </div>
     <div class="wt-field">
       <label for="wtBase">Base branch</label>
@@ -929,10 +1027,12 @@
 </div>
 
 <!-- ── settings ─────────────────────────────────────────────────────────────
-     The same three things, afterwards - plus the optional VPS, which is off and
-     out of sight until someone deliberately connects one. -->
+     Four sections behind a small nav: About & updates (the version, the update
+     check, roll back), Accounts, VPS, Advanced. It opens at once from what the
+     page already knows; the slow parts (accounts' sign-in state, the box's
+     version) fill in afterwards. -->
 <div class="sheet" id="settingsSheet">
-  <div class="card">
+  <div class="card set-card">
     <div class="card-head">
       <div class="card-mark">&#9881;</div>
       <div>
@@ -942,95 +1042,141 @@
       <button class="card-x" id="settingsClose">&#10005;</button>
     </div>
 
-    <div class="card-body">
-      <div class="sect">
-        <h4>Working folder</h4>
-        <div class="field">
-          <div class="fline">
-            <input id="setFolder" spellcheck="false" autocomplete="off">
-            <button class="btn-ghost" id="setPick">Choose...</button>
-            <button class="btn-ghost" id="setFolderSave">Save</button>
-          </div>
-          <div class="hint">Applies to sessions you open from now on. The ones already running stay where they are.</div>
-        </div>
-        <div class="browse" id="setBrowseList"></div>
-      </div>
+    <div class="set-wrap">
+      <nav class="set-nav" id="setNav">
+        <button data-pane="about" class="on">About &amp; updates<i class="ver-dot"></i></button>
+        <button data-pane="accounts">Accounts</button>
+        <button data-pane="vps">VPS</button>
+        <button data-pane="advanced">Advanced</button>
+      </nav>
 
-      <div class="sect">
-        <h4>Claude accounts</h4>
-        <div class="acc-list" id="setAccounts"></div>
-        <button class="btn-ghost" id="setAccAddBtn" style="margin-top:8px">+ Add account</button>
-        <div class="foldout" id="setAccAdd">
-          <div class="field" style="margin-top:10px">
-            <label>New account</label>
-            <div class="hint" style="margin:2px 0 8px">
-              Each account is its own Claude subscription, signed in next to the others.
-              All of them share your settings, skills, hooks and memory.<br>
-              1. Give it a name - usually the company it pays for.<br>
-              2. Press Add. A session opens and starts the Claude sign-in.<br>
-              3. Your browser opens: check you are signed into <b>that</b> account on claude.ai, then approve.<br>
-              4. Done. It shows up in "+ New" as its own Claude.
-            </div>
-            <div class="fline">
-              <input id="setAccName" spellcheck="false" autocomplete="off" placeholder="e.g. DT" maxlength="20">
-              <button class="btn-primary" id="setAccCreate">Add and sign in</button>
+      <div class="card-body set-body">
+        <!-- About & updates -->
+        <section class="set-pane on" data-pane="about">
+          <div class="sect">
+            <h4>About</h4>
+            <div class="about">
+              <div class="about-mark">M</div>
+              <div class="about-text">
+                <div class="about-name">Mattdaemon <span class="about-ver" id="setVersion">v...</span></div>
+                <div class="about-sub" id="setBoxVersion"></div>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+          <div class="sect">
+            <h4>Updates</h4>
+            <div class="upd-check">
+              <button class="btn-primary upd-btn" id="setCheckUpdate"><span class="spin"></span><span class="lbl">Check for updates</span></button>
+              <span class="upd-when" id="updWhen"></span>
+            </div>
+            <div class="upd-result" id="updResult" aria-live="polite"></div>
+          </div>
+          <div class="sect" id="setRollbackSect" style="display:none">
+            <h4>Previous version</h4>
+            <div class="row">
+              <span class="rdot"></span>
+              <div class="rtext">
+                <div class="rname" id="setRollbackName">Roll back</div>
+                <div class="rnote" id="setRollbackNote">The copy the last update replaced is kept. Going back swaps it in the same safe way as an update; your sessions keep running.</div>
+              </div>
+              <div class="ract"><button class="btn-ghost" id="setRollback">Roll back</button></div>
+            </div>
+            <div class="upd-result" id="rbResult" aria-live="polite"></div>
+          </div>
+        </section>
 
-      <div class="sect">
-        <h4>VPS (optional)</h4>
-        <div class="row" id="setVpsRow">
-          <span class="rdot"></span>
-          <div class="rtext">
-            <div class="rname">Not connected</div>
-            <div class="rnote">Connect an AI-Hub dashboard and its terminal sessions appear in the sidebar next to this Mac's.</div>
+        <!-- Accounts -->
+        <section class="set-pane" data-pane="accounts">
+          <div class="sect">
+            <h4>Claude accounts</h4>
+            <div class="acc-list" id="setAccounts"></div>
+            <button class="btn-ghost" id="setAccAddBtn" style="margin-top:8px">+ Add account</button>
+            <div class="foldout" id="setAccAdd">
+              <div class="field" style="margin-top:10px">
+                <label>New account</label>
+                <div class="hint" style="margin:2px 0 8px">
+                  Each account is its own Claude subscription, signed in next to the others.
+                  All of them share your settings, skills, hooks and memory.<br>
+                  1. Give it a name - usually the company it pays for.<br>
+                  2. Press Add. A session opens and starts the Claude sign-in.<br>
+                  3. Your browser opens: check you are signed into <b>that</b> account on claude.ai, then approve.<br>
+                  4. Done. It shows up in "+ New" as its own Claude.
+                </div>
+                <div class="fline">
+                  <input id="setAccName" spellcheck="false" autocomplete="off" placeholder="e.g. DT" maxlength="20">
+                  <button class="btn-primary" id="setAccCreate">Add and sign in</button>
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="ract"><button class="btn-ghost" id="setVpsToggle">Connect</button></div>
-        </div>
-        <div class="foldout" id="setVpsForm">
-          <div class="field">
-            <label>Dashboard address</label>
-            <div class="fline"><input id="setVpsUrl" spellcheck="false" autocomplete="off" placeholder="http://203.0.113.10:3333"></div>
-          </div>
-          <div class="field">
-            <label>Token</label>
-            <div class="fline"><input id="setVpsToken" type="password" spellcheck="false" autocomplete="off" placeholder="dashboard token"></div>
-            <div class="hint">Kept on this Mac and used server-side - it is never handed to the page.</div>
-          </div>
-          <div class="field">
-            <label>Folder mapping (optional)</label>
-            <div class="fline"><textarea id="setVpsMap" spellcheck="false" placeholder="~/Documents/my-project = /home/you/my-project"></textarea></div>
-            <div class="hint">One per line, local = remote. Used by "Send to VPS" so a session lands in the matching folder over there.</div>
-          </div>
-          <div class="fline">
-            <button class="btn-primary" id="setVpsSave">Connect</button>
-            <button class="btn-ghost" id="setVpsClear">Disconnect</button>
-          </div>
-        </div>
-      </div>
+        </section>
 
-      <div class="sect">
-        <h4>How it is running</h4>
-        <div class="row" id="setHealth">
-          <span class="rdot"></span>
-          <div class="rtext">
-            <div class="rname">Checking...</div>
-            <div class="rnote"></div>
+        <!-- VPS -->
+        <section class="set-pane" data-pane="vps">
+          <div class="sect">
+            <h4>VPS (optional)</h4>
+            <div class="row" id="setVpsRow">
+              <span class="rdot"></span>
+              <div class="rtext">
+                <div class="rname">Not connected</div>
+                <div class="rnote">Connect an AI-Hub dashboard and its terminal sessions appear in the sidebar next to this Mac's.</div>
+              </div>
+              <div class="ract"><button class="btn-ghost" id="setVpsToggle">Connect</button></div>
+            </div>
+            <div class="foldout" id="setVpsForm">
+              <div class="field">
+                <label>Dashboard address</label>
+                <div class="fline"><input id="setVpsUrl" spellcheck="false" autocomplete="off" placeholder="http://203.0.113.10:3333"></div>
+              </div>
+              <div class="field">
+                <label>Token</label>
+                <div class="fline"><input id="setVpsToken" type="password" spellcheck="false" autocomplete="off" placeholder="dashboard token"></div>
+                <div class="hint">Kept on this Mac and used server-side - it is never handed to the page.</div>
+              </div>
+              <div class="field">
+                <label>Folder mapping (optional)</label>
+                <div class="fline"><textarea id="setVpsMap" spellcheck="false" placeholder="~/Documents/my-project = /home/you/my-project"></textarea></div>
+                <div class="hint">One per line, local = remote. Used by "Send to VPS" so a session lands in the matching folder over there.</div>
+              </div>
+              <div class="fline">
+                <button class="btn-primary" id="setVpsSave">Connect</button>
+                <button class="btn-ghost" id="setVpsClear">Disconnect</button>
+              </div>
+            </div>
           </div>
-          <div class="ract"><button class="btn-ghost" id="setHealthRefresh">Refresh</button></div>
-        </div>
-      </div>
+        </section>
 
-      <div class="sect">
-        <h4>This install</h4>
-        <div class="hint" style="margin-bottom:8px">
-          <span id="setVersion">Version ...</span>
-          <button class="linkish" id="setCheckUpdate" style="margin-left:8px">Check for updates</button>
-        </div>
-        <div class="hint" id="setConfigPath" style="margin-bottom:10px"></div>
-        <button class="linkish" id="setRerun">Run first-time setup again</button>
+        <!-- Advanced -->
+        <section class="set-pane" data-pane="advanced">
+          <div class="sect">
+            <h4>Working folder</h4>
+            <div class="field">
+              <div class="fline">
+                <input id="setFolder" spellcheck="false" autocomplete="off">
+                <button class="btn-ghost" id="setPick">Choose...</button>
+                <button class="btn-ghost" id="setFolderSave">Save</button>
+              </div>
+              <div class="hint">Applies to sessions you open from now on. The ones already running stay where they are.</div>
+            </div>
+            <div class="browse" id="setBrowseList"></div>
+          </div>
+          <div class="sect">
+            <h4>How it is running</h4>
+            <div class="row" id="setHealth">
+              <span class="rdot"></span>
+              <div class="rtext">
+                <div class="rname">Checking...</div>
+                <div class="rnote"></div>
+              </div>
+              <div class="ract"><button class="btn-ghost" id="setHealthRefresh">Refresh</button></div>
+            </div>
+          </div>
+          <div class="sect">
+            <h4>This install</h4>
+            <div class="hint" id="setConfigPath" style="margin-bottom:10px"></div>
+            <button class="linkish" id="setRerun">Run first-time setup again</button>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -1082,7 +1228,10 @@
   // One live xterm "pane" per session id, kept alive so scrollback and the
   // stream are not destroyed when you switch away and back.
   //   panes[sid] = { term, fit, container, abort, connected, name, exited }
+  //   endedNames: sid -> name, for a session whose shell exited while on the
+  //   wall; its tile says so until cleared (renderGrid, destroyPane)
   const panes = {};
+  const endedNames = new Map();
   let sessions = [];      // last /sessions listing (each carries host: 'local'|'vps')
   let states = {};        // last /states  (sid -> working|attention|idle|looping|offline)
   let needs  = {};        // sid -> {kind, headline, source} for the waiting ones only
@@ -1313,71 +1462,171 @@
     container.addEventListener('mouseup', copyOnRelease, true);
     document.addEventListener('mouseup', copyOnRelease, true);
 
-    // Scrolling a pane scrolls TMUX, because that is the only place the
-    // conversation is kept. tmux repaints a fixed window rather than pushing
-    // lines past its top, so nothing a session prints ever reaches the browser
-    // terminal's own scrollback - there is no xterm history here to move
-    // through, however long the session has been running. Its history lives in
-    // tmux (`history-limit`, 50000) and copy-mode is how you read it: that is
-    // what /api/terminal/scroll drives.
+    // The wheel always goes to the ENGINE, which reads what the pane is really
+    // doing from tmux and scrolls it the way it can be scrolled (see
+    // scroll_session in terminal_manager.py):
     //
-    // Letting the wheel reach anything else is what made scrolling useless, by
-    // two different routes:
+    //  - a full-screen app that owns the mouse - Claude Code in fullscreen mode
+    //    keeps no tmux history at all and scrolls its own transcript - gets real
+    //    wheel reports, several per notch;
+    //  - one on the alternate screen without the mouse (less, vim, Codex's
+    //    transcript) gets arrow keys, and scrolls its own way;
+    //  - anything on the normal screen is scrolled through tmux's history
+    //    (copy-mode), the only place a shell's past output is kept.
     //
-    //  - Claude Code turns mouse reporting on, because it wants clicks, so xterm
-    //    handed it the wheel - and there the notches walk the composer back
-    //    through old prompts. You scroll up to re-read the conversation and a
-    //    prompt from a previous session lands in the box you were typing in. It
-    //    reads as "scrolling brings up old messages", and no amount of
-    //    scrolling ever shows the conversation.
-    //  - With nothing asking for mouse events, xterm handles the wheel itself,
-    //    and with no scrollback to move it turns every notch into a cursor key
-    //    and sends THAT to the shell - the same damage by another road.
+    // It used to be decided HERE, from xterm's buffer type. That is only a side
+    // effect of the bytes xterm has been fed, and every reconnect resets it and
+    // replays the last 32 KB: once that had wrapped past the tmux client's
+    // `ESC[?1049h`, the pane looked like a normal screen, the wheel drove
+    // copy-mode over a fullscreen Claude with no history, and nothing scrolled.
+    // Letting xterm turn the wheel into reports itself was no better: one report
+    // per event whatever its size, each its own request.
     //
-    // So the wheel goes to tmux and nowhere else. Capture phase, because xterm
-    // cancels what it takes; passive:false because this always preventDefaults.
+    // Capture phase, because xterm cancels what it takes; passive:false because
+    // this always preventDefaults.
     const paneRowHeight = () => {
       const vp = container.querySelector('.xterm-viewport');
       const h = (vp && vp.clientHeight) || container.clientHeight || 0;
       return Math.max(4, h / Math.max(1, term.rows || 1));
     };
+    // The cell under the pointer (1-based), for an app that cares where the
+    // wheel is: Claude Code scrolls the region you are over.
+    const cellAt = ev => {
+      const scr = container.querySelector('.xterm-screen') || container;
+      const r = scr.getBoundingClientRect();
+      const cols = Math.max(1, term.cols || 1), rows = Math.max(1, term.rows || 1);
+      const c = Math.floor((ev.clientX - r.left) / Math.max(1, r.width / cols)) + 1;
+      const w = Math.floor((ev.clientY - r.top) / Math.max(1, r.height / rows)) + 1;
+      return { col: Math.max(1, Math.min(cols, c)), row: Math.max(1, Math.min(rows, w)) };
+    };
 
-    // Notches are accumulated in pixels and flushed as whole lines, so a
-    // trackpad's burst of tiny deltas becomes one request instead of thirty,
-    // and a slow drag still moves: the sub-line remainder is kept, not dropped.
-    let wheelPx = 0, wheelTimer = null;
+    // A lone mouse click moves WHEEL_NOTCH_LINES; a trackpad moves with the fingers
+    // (its pixels, as lines). Lines are summed while a request is out and sent
+    // as one when it answers - one scroll in flight per pane, so a flick costs
+    // a request per round trip, not one per event (on a vps: pane each is a
+    // tunnel hop). Never more than about a screenful per request, and what
+    // piles up past that is dropped: scrolling stops when the fingers stop.
+    const WHEEL_NOTCH_LINES = 3;
+    const WHEEL_GAP_MS = 250;
+    const WHEEL_GESTURE_MS = 1000;
+    const WHEEL_ONGOING_MIN = 1 / 3;
+    const wheelCap = () => Math.max(WHEEL_NOTCH_LINES, (term.rows || 24) - 2);
+    let wheelLines = 0, wheelTimer = null, wheelInFlight = false, wheelCell = null;
+    let scrollHintAt = 0, lastWheelAt = -1e9, lastWheelSign = 0, lastWheelSmall = false;
+    // A scroll that did not work says so, small and briefly, at most every few
+    // seconds - and the engine logs it (mattdaemon-scroll.log). It used to fail
+    // without a trace, which is how the VPS's missing scroll route went unseen.
+    function scrollFailed(why) {
+      try { console.warn('[scroll] ' + sid + ': ' + why); } catch {}
+      const now = Date.now();
+      if (now - scrollHintAt < 8000) return;
+      scrollHintAt = now;
+      paneHint('Scrolling did not work: ' + String(why).slice(0, 80));
+    }
+    // Typing that did not reach the box (a vps: pane: the engine queues it,
+    // retries for a few seconds, then says so on the stream) gets the same small
+    // hint. Never silent: a key that vanished without a word is how this used
+    // to read.
+    let inputHintAt = 0;
+    function inputFailed(why, count, held) {
+      try { console.warn('[input] ' + sid + ': ' + why); } catch {}
+      // The POST never reached the engine (fetch rejected): it is gone, say so now.
+      if (why === ENGINE_NO_ANSWER) noteEngine(false, true);
+      const now = Date.now();
+      if (now - inputHintAt < 4000) return;
+      inputHintAt = now;
+      // Held: the engine is still trying a batch the box may already have, and
+      // keeps what you type next behind it so nothing lands out of order.
+      if (held) { paneHint('The session is slow to answer: your typing is waiting, in order'); return; }
+      const what = count > 1 ? count + ' keystrokes' : 'A keystroke';
+      paneHint(what + ' did not reach the session: ' + String(why || 'no answer').slice(0, 80));
+    }
+    function paneHint(text) {
+      let el = container.querySelector('.scroll-hint');
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'scroll-hint';
+        el.style.cssText = 'position:absolute;right:10px;bottom:8px;z-index:5;'
+          + 'pointer-events:none;padding:3px 8px;border-radius:5px;font:11px/1.4 '
+          + 'system-ui,sans-serif;background:rgba(40,40,40,.85);color:#ddd;'
+          + 'transition:opacity .4s;opacity:0';
+        if (getComputedStyle(container).position === 'static')
+          container.style.position = 'relative';
+        container.appendChild(el);
+      }
+      el.textContent = text;
+      el.style.opacity = '1';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.opacity = '0'; }, 2500);
+    }
     function flushWheel() {
       wheelTimer = null;
-      const rowH = paneRowHeight();
-      const lines = Math.trunc(wheelPx / rowH);
+      if (wheelInFlight) return;            // sent when the answer comes back
+      const cap = wheelCap();
+      let lines = Math.trunc(wheelLines);
       if (!lines) return;
-      wheelPx -= lines * rowH;
+      lines = Math.max(-cap, Math.min(cap, lines));
+      wheelLines -= lines;
+      if (Math.abs(wheelLines) > cap) wheelLines = Math.sign(wheelLines) * cap;
+      wheelInFlight = true;
+      const cell = wheelCell || {};
       fetch('/api/terminal/scroll', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sid, lines })
-      }).catch(() => {});
+        body: JSON.stringify({ sid, lines, col: cell.col, row: cell.row })
+      }).then(r => r.json().catch(() => ({ ok: false, error: 'http ' + r.status })))
+        .then(res => { if (!res || !res.ok) scrollFailed((res && res.error) || 'no answer'); })
+        .catch(() => scrollFailed('the engine did not answer'))
+        .finally(() => {
+          wheelInFlight = false;
+          if (Math.abs(wheelLines) >= 1 && !wheelTimer) wheelTimer = setTimeout(flushWheel, 0);
+        });
     }
 
     container.addEventListener('wheel', ev => {
-      try {
-        // On the ALTERNATE screen a full-screen app owns the view - Codex's
-        // transcript (Ctrl+T), less, vim - and scrolling it is its own business:
-        // Codex's transcript prints "↑/↓ to scroll" at the bottom of
-        // itself. tmux's history holds nothing for that view anyway, since an
-        // alternate screen never scrolls into it.
-        const buf = term.buffer && term.buffer.active;
-        if (buf && buf.type === 'alternate') return;
-      } catch {}
-
       ev.preventDefault();
       ev.stopPropagation();
-
+      if (!ev.deltaY) return;
       // deltaMode: 0 = pixels (trackpads and most mice), 1 = lines, 2 = pages.
-      const rowH = paneRowHeight();
-      let dy = ev.deltaY;
-      if (ev.deltaMode === 1) dy *= rowH;
-      else if (ev.deltaMode === 2) dy *= rowH * Math.max(1, term.rows || 1);
-      wheelPx += dy;
+      let d;
+      if (ev.deltaMode === 1) d = ev.deltaY;
+      else if (ev.deltaMode === 2) d = ev.deltaY * Math.max(1, (term.rows || 24) - 1);
+      else d = ev.deltaY / paneRowHeight();
+      // Only an ISOLATED event gets a minimum: one that follows a quiet spell
+      // (WHEEL_GAP_MS), so a continuous drag - however slow - moves with the
+      // fingers and nothing more. Then a discrete click (line/page mode, or a
+      // big pixel step) is worth several lines, and any other lone event at
+      // least one: a Mac mouse click can be a few pixels. (wheelDeltaY is no
+      // guide: Chromium reports 120 for every event, trackpad or not.)
+      // A slow drag can leave more than WHEEL_GAP_MS between its events, and
+      // each of those used to count as a fresh click: a crawling trackpad moved
+      // a line per event, far ahead of the fingers. So while a drag is still
+      // going - small pixel events, the last one under WHEEL_GESTURE_MS ago,
+      // the same way - the minimum is capped at WHEEL_ONGOING_MIN of a line:
+      // the first event of a gesture still always moves, the rest move with
+      // the fingers. Line and page events, and big pixel steps, are a mouse's
+      // clicks and keep their minimum.
+      const now = performance.now();
+      const isolated = now - lastWheelAt > WHEEL_GAP_MS;
+      const small = ev.deltaMode === 0 && Math.abs(ev.deltaY) < 50;
+      const ongoing = small && lastWheelSmall && now - lastWheelAt < WHEEL_GESTURE_MS
+                      && Math.sign(ev.deltaY) === lastWheelSign;
+      lastWheelAt = now;
+      lastWheelSign = Math.sign(ev.deltaY);
+      lastWheelSmall = small;
+      if (isolated) {
+        const discrete = ev.deltaMode !== 0 || Math.abs(ev.deltaY) >= 50;
+        // Two, not one, for a lone small event: Claude Code spends the first
+        // wheel-up report it gets at the live bottom on leaving follow mode
+        // (it shows "Jump to bottom" and does not move), so a single report
+        // there - a Mac mouse click delivered as a few pixels - did nothing.
+        let min = discrete ? WHEEL_NOTCH_LINES : 2;
+        if (ongoing) min = WHEEL_ONGOING_MIN;
+        if (Math.abs(d) < min) d = Math.sign(d) * min;
+      }
+      // Turning round starts afresh, rather than first paying off the other way.
+      if (wheelLines && Math.sign(d) !== Math.sign(wheelLines)) wheelLines = 0;
+      wheelLines += d;
+      wheelCell = cellAt(ev);
       if (!wheelTimer) wheelTimer = setTimeout(flushWheel, 40);
     }, { capture: true, passive: false });
 
@@ -1403,7 +1652,7 @@
     });
 
     const pane = { term, fit, container, abort: null, connected: false, name,
-                   exited: false, copyOnRelease, recentSelection };
+                   exited: false, copyOnRelease, recentSelection, inputFailed };
     panes[sid] = pane;
 
     // Input goes out on the leading edge: the first keystroke is sent on its
@@ -1454,7 +1703,14 @@
       fetch('/api/terminal/input', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sid, data: nextWrite() })
-      }).catch(() => {}).finally(() => {
+      }).then(r => r.json().catch(() => ({ ok: false, error: 'http ' + r.status })))
+        .then(res => {
+          // A vps: answer is "queued" at once; one the engine already knows
+          // went nowhere (and no stream was open to say so) comes back here.
+          if (!res || !res.ok) inputFailed(res && res.error, 1);
+          else if (res.undelivered) inputFailed(res.error, res.undelivered);
+        })
+        .catch(() => inputFailed(ENGINE_NO_ANSWER, 1)).finally(() => {
         diagNote(diag.post[diagHost(sid)], performance.now() - sentAt);
         inputInFlight = false;
         flushInput();          // send anything typed while that was out
@@ -1781,6 +2037,11 @@
       return;
     }
 
+    if (evt.type === 'input-failed') {
+      if (pane && pane.inputFailed) pane.inputFailed(evt.error, evt.count || 1, !!evt.held);
+      return;
+    }
+
     if (evt.type === 'source-ended') {
       diag.stream.ended++;
       // This pane's source stopped while the rest of the wall kept the response
@@ -1796,10 +2057,15 @@
     if (evt.type === 'exit') {
       if (!pane) return;
       pane.term.write('\r\n\x1b[33m[Session ended]\x1b[0m\r\n');
+      // Remembered past the pane itself: when the listing drops the session
+      // and its pane is torn down, its tile still says it ended rather than
+      // going blank (see renderGrid).
+      endedNames.set(evt.sid, pane.name);
       pane.exited = true;
       pane.connected = false;
       renderHead();
       renderGrid();
+      renderSessions();      // its sidebar dot goes grey now (see dotClass)
       return;
     }
 
@@ -1880,7 +2146,7 @@
 
   function destroyPane(sid) {
     const pane = panes[sid];
-    if (!pane) return;
+    if (!pane) return false;
     pane.closing = true;   // keeps it out of streamSids before the stream reopens
     // The copy-on-release listener lives on the document, so it outlives the
     // container unless it is taken off by hand.
@@ -1891,9 +2157,13 @@
     popped.delete(sid);
     // Leave no pane pointing at a session that no longer exists, or the next
     // relayout would try to build a tile around it.
+    // A session whose shell exited keeps its tile, which then says so, until
+    // you clear it or drop another session on it.
     let held = false;
-    for (let i = 0; i < tiles.length; i++) if (tiles[i] === sid) { tiles[i] = null; held = true; }
+    if (!endedNames.has(sid))
+      for (let i = 0; i < tiles.length; i++) if (tiles[i] === sid) { tiles[i] = null; held = true; }
     if (held) saveLayout();
+    return held || tiles.includes(sid);
   }
 
   // ── pop-out windows ──────────────────────────────────────────────────────
@@ -1924,9 +2194,20 @@
       } catch {}
       const s = sessions.find(x => x.id === sid);
       bridge.postMessage({ cmd: 'popOut', sid, url, title: s ? s.name : sid });
-    } else if (!window.open(url, 'mts-' + sid, 'width=900,height=600')) {
-      toast('Could not open a window for that session');
-      return;
+    } else {
+      const win = window.open(url, 'mts-' + sid, 'width=900,height=600');
+      if (!win) { toast('Could not open a window for that session'); return; }
+      // A plain browser has no native side to say the window went away, so
+      // the opener watches it: once it is closed, the session comes back to
+      // the wall. (Not pagehide in the pop-out: a reload fires that too, and
+      // would put the session back while its window is still open.)
+      const watch = setInterval(() => {
+        let closed = true;
+        try { closed = win.closed; } catch {}
+        if (!closed && popped.has(sid)) return;
+        clearInterval(watch);
+        if (closed) window.__mtsPopBack(sid);
+      }, 700);
     }
     popped.add(sid);
     for (let i = 0; i < tiles.length; i++) if (tiles[i] === sid) tiles[i] = null;
@@ -2002,9 +2283,13 @@
     }
     for (const t of [...termHost.querySelectorAll('.tile')]) t.remove();
 
+    // Forget an ended session once no pane shows it any more.
+    for (const sid of [...endedNames.keys()]) if (!tiles.includes(sid)) endedNames.delete(sid);
+
     for (let i = 0; i < layout; i++) {
       const sid = tiles[i];
-      const pane = sid ? ensurePane(sid) : null;
+      const gone = !!sid && endedNames.has(sid) && !panes[sid];
+      const pane = sid && !gone ? ensurePane(sid) : null;
       const s = sid ? sessions.find(x => x.id === sid) : null;
 
       const tile = document.createElement('div');
@@ -2045,6 +2330,32 @@
         const body = document.createElement('div');
         body.className = 'tile-body';
         body.appendChild(pane.container);
+        if (pane.exited) {
+          tile.classList.add('ended');
+          const band = document.createElement('div');
+          band.className = 'ended-band';
+          band.textContent = 'Session ended - its last screen is kept here until you open another';
+          body.appendChild(band);
+        }
+        tile.appendChild(body);
+      } else if (gone) {
+        tile.classList.add('ended');
+        const head = document.createElement('div');
+        head.className = 'tile-head';
+        head.innerHTML = '<span class="sdot s-offline"></span><span class="nm"></span>'
+          + '<button data-act="clear" title="Take it out of this pane">&#10005;</button>';
+        head.querySelector('.nm').textContent = endedNames.get(sid) || sid;
+        head.querySelector('[data-act="clear"]').addEventListener('click', ev => {
+          ev.stopPropagation();
+          tiles[i] = null;
+          saveLayout();
+          render();
+        });
+        tile.appendChild(head);
+        const body = document.createElement('div');
+        body.className = 'tile-body';
+        body.innerHTML = '<div class="empty"><div class="big">&#9632;</div>'
+                       + '<div>Session ended</div><div>Pick or drop another session here</div></div>';
         tile.appendChild(body);
       } else {
         const body = document.createElement('div');
@@ -2070,7 +2381,9 @@
 
     // The placeholder belongs to an empty wall, not to an empty pane - a pane
     // says "drop a session here" on its own.
-    placeholder.style.display = tiles.slice(0, layout).some(Boolean) ? 'none' : 'flex';
+    const wallEmpty = !tiles.slice(0, layout).some(Boolean);
+    placeholder.style.display = wallEmpty ? 'flex' : 'none';
+    termHost.classList.toggle('wall-empty', wallEmpty);
 
     for (const b of document.querySelectorAll('.lay'))
       b.classList.toggle('on', Number(b.dataset.l) === layout);
@@ -2397,7 +2710,7 @@
     if (!focusMode || !warmHold) return;
     sizeWarmHold();
     for (const sid of warmSet) {
-      if (sid === activeSid) continue;
+      if (sid === activeSid || (endedNames.has(sid) && !panes[sid])) continue;
       const pane = ensurePane(sid);
       if (pane.container.parentNode !== warmHold) warmHold.appendChild(pane.container);
       try { pane.fit.fit(); } catch {}
@@ -2771,12 +3084,22 @@
   // ── header + status chip ─────────────────────────────────────────────────
   function renderHead() {
     const s = sessions.find(x => x.id === activeSid);
-    const name = s ? s.name : (panes[activeSid] ? panes[activeSid].name : '-');
-    document.title = name + ' - Mattdaemon';
+    const name = s ? s.name : (panes[activeSid] ? panes[activeSid].name
+                               : (endedNames.get(activeSid) || 'Mattdaemon'));
+    document.title = name === 'Mattdaemon' ? name : name + ' - Mattdaemon';
+    chipEl.title = '';
+    if (engineDown) {
+      chipEl.className = 'chip';
+      chipEl.innerHTML = '<span style="color:var(--stOffline)">&#9679;</span> engine offline';
+      chipEl.title = 'Mattdaemon\'s engine is not answering. Your sessions keep running in tmux;'
+                   + ' this page reconnects by itself, and nothing typed meanwhile is sent.';
+      return;
+    }
     const pane = panes[activeSid];
-    if (pane && pane.exited) {
+    if ((pane && pane.exited) || endedNames.has(activeSid)) {
       chipEl.className = 'chip'; chipEl.innerHTML = '&#9679; ended'; return;
     }
+    if (!activeSid) { chipEl.className = 'chip'; chipEl.innerHTML = '&#9679; no session'; return; }
     const st = states[activeSid] || 'idle';
     const label = { working: 'working', attention: 'needs you', looping: 'looping',
                     idle: 'ready', offline: 'offline' }[st] || st;
@@ -2925,6 +3248,11 @@
   // Status classes/colours mirror the :3333 dashboard: green = done/waiting for
   // you, yellow = working or looping, red = needs you, grey = offline.
   function dotClass(sid) {
+    // An ended session is grey from the moment its pane hears the exit, not
+    // from the next session-list poll: green means "done, waiting for you",
+    // and an ended shell is not waiting for anybody.
+    const p = panes[sid];
+    if ((p && p.exited) || endedNames.has(sid)) return 's-offline';
     return 's-' + (states[sid] || 'idle');
   }
   /// The one-word kind and the full sentence, for a session that wants you.
@@ -2992,11 +3320,12 @@
   // on, but draw no status dot and never reach the Focus strip.
   const isQuiet = sid => !!(folderOf[sid] && (folderById(folderOf[sid]) || {}).quiet);
 
-  /// Sessions never dragged keep their natural order and sit after the ones
-  /// that were (Array#sort is stable, so returning 0 leaves them alone).
+  /// Sessions never dragged sit after the ones that were, oldest first, so a
+  /// new session lands at the end of the list. The engine's own listing order
+  /// is not used for that: it follows tmux, whose session names are random ids.
   function byUserOrder(a, b) {
     const ia = sessOrder.indexOf(a.id), ib = sessOrder.indexOf(b.id);
-    if (ia === -1 && ib === -1) return 0;
+    if (ia === -1 && ib === -1) return (a.created_at || 0) - (b.created_at || 0);
     if (ia === -1) return 1;
     if (ib === -1) return -1;
     return ia - ib;
@@ -3034,7 +3363,7 @@
         activeSid = null;
         const next = firstShown();
         if (next) { switchTo(next.id); return; }
-        placeholder.style.display = 'flex';
+        renderGrid();             // the wall's one empty text, not a blank tile
         renderHead();
       }
     }
@@ -3395,6 +3724,7 @@
   function startFolderRename(nm, f) {
     renaming = true;
     nm.setAttribute('contenteditable', 'true');
+    limitEditable(nm);
     nm.focus();
     const range = document.createRange();
     range.selectNodeContents(nm);
@@ -3406,7 +3736,7 @@
       if (done) return; done = true;
       renaming = false;
       nm.removeAttribute('contenteditable');
-      const v = nm.textContent.trim();
+      const v = cleanName(nm.textContent);
       if (commit && v) { f.name = v; saveFolders(); }
       renderSessions();
     };
@@ -3508,7 +3838,11 @@
       j = await r.json();
     } catch { return; }
     if (!j || !j.ok) return;
-    worktrees = j.worktrees || [];
+    // The box's groups not fetched yet (the engine never waits on it): keep the
+    // ones we had rather than ungroup its sessions for one poll.
+    const keepVps = j.hosts && j.hosts.vps && j.hosts.vps.loading
+      ? worktrees.filter(g => g.host === 'vps') : [];
+    worktrees = (j.worktrees || []).concat(keepVps);
     if (j.hosts) wtHosts = j.hosts;
     if (j.vps) wtVps = j.vps;
     const map = new Map();
@@ -3613,6 +3947,14 @@
       const j = await r.json();
       if (!j.ok) { toast(j.error || 'Could not finish that'); return; }
       wtStatusCache.delete(g.id);
+      if (!j.pushed) {
+        // The commit is real; only the push failed. Say both halves.
+        const what = j.commit ? 'Committed ' + j.commit
+                   : (j.committed ? 'Committed the changes' : 'Nothing new to commit');
+        toast(what + ', but the push failed: '
+              + (j.push_error || j.warning || j.error || 'unknown error'));
+        return;
+      }
       if (j.pr) {
         openLink(j.pr);
         toast('Pushed and opened the PR');
@@ -3783,6 +4125,7 @@
   const wtAgentEl  = document.getElementById('wtAgent');
   const wtGoEl     = document.getElementById('wtGo');
   const wtWarnEl   = document.getElementById('wtWarn');
+  const wtBranchEl = document.getElementById('wtBranch');
   const wtFolderEl = document.getElementById('wtFolder');
   const wtHostLocalEl = document.getElementById('wtHostLocal');
   const wtHostVpsEl   = document.getElementById('wtHostVps');
@@ -3888,8 +4231,11 @@
     wtGoEl.disabled = none;
   }
 
+  let wtBack = null;
   async function openWtModal() {
+    if (!wtBackdrop.classList.contains('open')) wtBack = document.activeElement;
     wtNameEl.value = '';
+    wtPreview();
     wtCountEl.value = '2';
     // On by default: a worktree is made to be worked in, and every one of them so
     // far has ended with someone typing `claude` in each shell by hand.
@@ -3928,18 +4274,70 @@
       wtApplyHost();
     }
   }
-  function closeWtModal() { wtBackdrop.classList.remove('open'); }
+  function closeWtModal() {
+    wtBackdrop.classList.remove('open');
+    const back = wtBack;
+    wtBack = null;
+    if (!focusBack(back)) {
+      const t = panes[activeSid];
+      if (t && t.term && !topModal()) { try { t.term.focus(); } catch {} }
+    }
+  }
+
+  // The branch a name becomes, shown before Create. The same rule as
+  // terminal_worktree.slugify on the engine (a test holds the two together):
+  // a leading "wt/" is the prefix itself, not part of the name, so "wt/foo" is
+  // wt/foo and not wt/wt-foo; anything not a-z0-9 becomes one dash; 48
+  // characters at most. A name that gets shortened says so here instead of
+  // losing its tail without a word. (A taken name gets -2, -3 on create.)
+  const WT_SLUG_MAX = 48, WT_NAME_MAX = 60;
+  function wtSlug(name) {
+    let n = String(name || '').trim().toLowerCase().replace(/^(?:wt\/+)+/, '');
+    const full = n.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-');
+    const slug = full.slice(0, WT_SLUG_MAX).replace(/^-+|-+$/g, '');
+    return { slug, cut: slug.length < full.length ? full.length : 0 };
+  }
+  function wtPreview() {
+    const raw = wtNameEl.value || '';
+    const { slug, cut } = wtSlug(raw);
+    wtBranchEl.classList.remove('warn');
+    if (!raw.trim()) { wtBranchEl.textContent = ''; return; }
+    if (!slug) {
+      wtBranchEl.classList.add('warn');
+      wtBranchEl.textContent = 'No letters or numbers here to make a branch name from';
+      return;
+    }
+    let t = 'Branch: wt/' + slug;
+    if (cut) {
+      wtBranchEl.classList.add('warn');
+      t += ' (shortened: branch names stop at ' + WT_SLUG_MAX + ' characters)';
+    }
+    if (raw.length >= WT_NAME_MAX) {
+      wtBranchEl.classList.add('warn');
+      t += ' - names stop at ' + WT_NAME_MAX + ' characters';
+    }
+    wtBranchEl.textContent = t;
+  }
+  wtNameEl.addEventListener('input', wtPreview);
 
   async function submitWt() {
     if (wtGoEl.disabled) return;
     const name = (wtNameEl.value || '').trim();
     if (!name) { wtNameEl.focus(); return; }
+    // 0 (or nothing, or 2.5) is not "one": say so instead of making one.
+    const count = Number(wtCountEl.value);
+    if (!Number.isInteger(count) || count < 1) {
+      wtWarnEl.textContent = 'Sessions must be at least 1.';
+      wtWarnEl.style.display = '';
+      wtCountEl.focus();
+      return;
+    }
     const body = {
       name: name,
       host: wtHost,
       repo: wtRepoSelEl.value,
       base: (wtBaseEl.value || '').trim() || 'HEAD',
-      count: Number(wtCountEl.value) || 1,
+      count: count,
       autostart: wtAutoEl.checked,
       agent: wtAgentEl.value,
     };
@@ -4057,7 +4455,10 @@
     }
   }
 
-  function ghClose() { ghBackdrop.classList.remove('open'); }
+  function ghClose() {
+    ghBackdrop.classList.remove('open');
+    if (wtBackdrop.classList.contains('open')) setTimeout(() => wtNameEl.focus(), 0);
+  }
 
   async function ghClone() {
     if (!ghPicked) return;              // the button is disabled; belt and braces
@@ -4095,9 +4496,14 @@
   ghBackdrop.addEventListener('click', ev => { if (ev.target === ghBackdrop) ghClose(); });
   ghFilterEl.addEventListener('input', ghRender);
   document.addEventListener('keydown', ev => {
-    if (!ghBackdrop.classList.contains('open')) return;
-    if (ev.key === 'Escape') { ev.preventDefault(); ghClose(); }
-  });
+    if (topModal() !== 'gh' || ev.defaultPrevented) return;
+    // It sits on the worktree form: its keys are its own, and stop here.
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); ghClose(); }
+    else if (ev.key === 'Tab') trapTab(ev, ghBackdrop);
+    else if (ev.key === 'Enter' && !activatesItself(ev.target)) {
+      ev.preventDefault(); ev.stopImmediatePropagation();
+    }
+  }, true);
 
   wtAutoEl.addEventListener('change', () => savePref('wtAuto', wtAutoEl.checked));
   wtAgentEl.addEventListener('change', () => savePref('wtAgent', wtAgentEl.value));
@@ -4151,7 +4557,7 @@
           try {
             const res = await fetch('/api/terminal/worktree/prune-branches', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ repo: r.repo, branches: r.branches })
+              body: JSON.stringify({ repo: r.repo, branches: r.branches, host: r.host || 'local' })
             });
             const j = await res.json();
             gone += (j.deleted || []).length;
@@ -4172,9 +4578,16 @@
   document.getElementById('wtCancel').addEventListener('click', closeWtModal);
   wtBackdrop.addEventListener('click', ev => { if (ev.target === wtBackdrop) closeWtModal(); });
   document.addEventListener('keydown', ev => {
-    if (!wtBackdrop.classList.contains('open')) return;
+    if (topModal() !== 'wt' || ev.defaultPrevented) return;
     if (ev.key === 'Escape') { ev.preventDefault(); closeWtModal(); }
-    else if (ev.key === 'Enter') { ev.preventDefault(); submitWt(); }
+    else if (ev.key === 'Tab') trapTab(ev, wtBackdrop);
+    // Enter in one of the form's text fields means Create. On a button it is
+    // that button (Cancel cancels), and on the checkbox or the picker it is
+    // theirs too.
+    else if (ev.key === 'Enter' && wtBackdrop.contains(ev.target) && ev.target.tagName === 'INPUT'
+             && typingInField(ev.target)) {
+      ev.preventDefault(); submitWt();
+    }
   });
 
   // Draw one machine's worktrees, each as a folder with its sessions nested.
@@ -4272,6 +4685,7 @@
   function startRename(nm, s) {
     renaming = true;
     nm.setAttribute('contenteditable', 'true');
+    limitEditable(nm);
     nm.focus();
     const range = document.createRange();
     range.selectNodeContents(nm);
@@ -4283,7 +4697,7 @@
       if (done) return; done = true;
       renaming = false;
       nm.removeAttribute('contenteditable');
-      const newName = nm.textContent.trim();
+      const newName = cleanName(nm.textContent);
       if (commit && newName && newName !== s.name) {
         fetch('/api/terminal/rename', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -4540,32 +4954,90 @@
   window.addEventListener('blur', closeCtx);
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeCtx(); });
 
+  // ── dialogs and the keyboard ─────────────────────────────────────────────
+  // Every modal listens on the document, so all of them hear every key. Two
+  // rules keep that from doing harm: only the dialog on TOP answers (a confirm
+  // over the worktree form, the clone list over it too), and Enter never runs
+  // an action from a button that is not that action - a focused Cancel, or any
+  // other button, does what it says through the browser's own activation.
+
+  /// The dialog in front, or '' when there is none.
+  function topModal() {
+    const on = id => { const e = document.getElementById(id); return !!e && e.classList.contains('open'); };
+    if (on('confirmBackdrop')) return 'confirm';
+    if (on('ghBackdrop')) return 'gh';
+    if (on('bugBackdrop')) return 'bug';
+    if (on('wtBackdrop')) return 'wt';
+    if (document.querySelector('.modal-backdrop.open')) return 'other';
+    if (on('settingsSheet')) return 'settings';
+    if (on('setupSheet')) return 'setup';
+    return '';
+  }
+  /// A control Enter (or Space) already activates on its own.
+  function activatesItself(el) {
+    if (!el || !el.tagName) return false;
+    const t = el.tagName;
+    if (t === 'BUTTON' || t === 'SELECT' || t === 'SUMMARY' || (t === 'A' && el.href)) return true;
+    return t === 'INPUT' && /^(button|submit|reset|checkbox|radio|file|color)$/i.test(el.type || '');
+  }
+  /// Somewhere you type text - not the terminal, which takes every key itself.
+  function typingInField(el) {
+    if (!el || !el.tagName) return false;
+    if (el.classList && el.classList.contains('xterm-helper-textarea')) return false;
+    if (el.isContentEditable) return true;
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+    return el.tagName === 'INPUT' && !activatesItself(el);
+  }
+  /// Tab and Shift-Tab go round inside `root` instead of out of the dialog.
+  function trapTab(ev, root) {
+    const els = [...root.querySelectorAll(
+      'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"]), [contenteditable="true"]')]
+      .filter(e => !e.disabled && e.offsetParent !== null);
+    if (!els.length) return;
+    const first = els[0], last = els[els.length - 1], here = document.activeElement;
+    const inside = root.contains(here);
+    if (ev.shiftKey && (here === first || !inside)) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && (here === last || !inside)) { ev.preventDefault(); first.focus(); }
+  }
+
   // ── confirm dialog (custom; WKWebView suppresses window.confirm) ──────────
   const confirmBackdrop = document.getElementById('confirmBackdrop');
   const confirmTitleEl  = document.getElementById('confirmTitle');
   const confirmMsgEl    = document.getElementById('confirmMsg');
   const confirmOkEl     = document.getElementById('confirmOk');
   const confirmCancelEl = document.getElementById('confirmCancel');
-  let confirmOnOk = null;
+  let confirmOnOk = null, confirmBack = null;
 
+  // Opens on Cancel: every confirm here guards something that cannot be taken
+  // back, so the key you press without looking must be the one that does not.
   function askConfirm(title, message, okLabel, onOk) {
     confirmTitleEl.textContent = title;
     confirmMsgEl.textContent = message;
     confirmOkEl.textContent = okLabel || 'Confirm';
     confirmOnOk = onOk;
+    if (!confirmBackdrop.classList.contains('open')) confirmBack = document.activeElement;
     confirmBackdrop.classList.add('open');
-    confirmOkEl.focus();
+    confirmCancelEl.focus();
   }
-  function closeConfirm() { confirmBackdrop.classList.remove('open'); confirmOnOk = null; }
+  function closeConfirm() {
+    confirmBackdrop.classList.remove('open');
+    confirmOnOk = null;
+    const back = confirmBack;
+    confirmBack = null;
+    if (back && back.isConnected && back.focus) { try { back.focus(); } catch {} }
+  }
 
   confirmOkEl.addEventListener('click', () => { const f = confirmOnOk; closeConfirm(); if (f) f(); });
   confirmCancelEl.addEventListener('click', closeConfirm);
   confirmBackdrop.addEventListener('click', ev => { if (ev.target === confirmBackdrop) closeConfirm(); });
   document.addEventListener('keydown', ev => {
     if (!confirmBackdrop.classList.contains('open')) return;
-    if (ev.key === 'Escape') { ev.preventDefault(); closeConfirm(); }
-    else if (ev.key === 'Enter') { ev.preventDefault(); const f = confirmOnOk; closeConfirm(); if (f) f(); }
-  });
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopImmediatePropagation(); closeConfirm(); }
+    else if (ev.key === 'Tab') trapTab(ev, confirmBackdrop);
+    // Enter on a button is that button's own click (Cancel cancels, the action
+    // acts). Anywhere else it does nothing: it never means "yes".
+    else if (ev.key === 'Enter' && !activatesItself(ev.target)) ev.preventDefault();
+  }, true);
 
   // ── copy: a terminal selection -> the system clipboard ────────────────────
   // xterm keeps its own selection model. The highlighted text is NOT a DOM
@@ -4609,15 +5081,16 @@
   // Every step of a copy attempt, to ~/Library/Logs/mattdaemon-clip.log. A copy
   // that goes wrong destroys its own evidence - the toast fades, the console
   // goes with the window - and "it still does not work" is not something you
-  // can debug twice from the outside. sendBeacon because a copy happens inside
-  // a mouseup: it must not add a request the gesture waits on.
+  // can debug twice from the outside. A keepalive fetch, never awaited, because
+  // a copy happens inside a mouseup: it must not add a request the gesture
+  // waits on. Not sendBeacon: that sends text/plain, which the engine refuses.
   function clipLog(step, extra) {
     try {
       const body = JSON.stringify(Object.assign(
         { step, where: window.location.search || '/', ua: 'app:' + !!clipBridge() },
         extra || {}));
-      if (navigator.sendBeacon) navigator.sendBeacon('/api/terminal/clipdebug', body);
-      else fetch('/api/terminal/clipdebug', { method: 'POST', body });
+      fetch('/api/terminal/clipdebug', { method: 'POST', keepalive: true,
+        headers: { 'Content-Type': 'application/json' }, body }).catch(() => {});
     } catch (e) {}
   }
 
@@ -4717,6 +5190,28 @@
   // into the prompt, so Claude can read a file that only exists on your Mac.
   // Mirrors the :3333 dashboard.
   let toastTimer = null;
+  /// Names are one line of at most NAME_MAX characters, everywhere you type one.
+  const NAME_MAX = 60;
+  const oneLine = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const cleanName = v => oneLine(v).slice(0, NAME_MAX).trim();
+  /// For a name edited in place (contenteditable): a paste arrives as plain
+  /// text on one line, and typing stops at NAME_MAX.
+  function limitEditable(nm) {
+    nm.addEventListener('paste', ev => {
+      ev.preventDefault();
+      const t = oneLine((ev.clipboardData || window.clipboardData).getData('text') || '');
+      document.execCommand('insertText', false, t);
+    });
+    nm.addEventListener('input', () => {
+      const v = nm.textContent;
+      if (v.length <= NAME_MAX && !/[\t\n\r]/.test(v)) return;
+      nm.textContent = v.replace(/[\t\n\r]+/g, ' ').slice(0, NAME_MAX);
+      const r = document.createRange();
+      r.selectNodeContents(nm); r.collapse(false);
+      const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    });
+  }
+
   function toast(msg) {
     const el = document.getElementById('toast');
     el.textContent = msg;
@@ -4860,11 +5355,34 @@
   // Restored sids not yet seen in the session list (id -> deadline). Until they
   // show up they are not gone, so they keep their folder and place in the list.
   const lifeboatPending = new Map();
+  // When the box last came (back) online, and when its own lifeboat last
+  // answered for real. A vps: session missing from the listing is only let go
+  // once the box's lifeboat has answered SINCE it came back: right after a box
+  // reboot the listing is empty before the lifeboat knows what was lost, and
+  // pruning then threw away the very folders and places it promises back.
+  let vpsOnlineAt = 0;
+  let vpsLifeboatAt = -1;
+  let vpsWasOnline = false;
+  let vpsBoot = '';
+  let vpsLbWarned = false;
 
   async function refreshLifeboat() {
     let j;
+    const asked = Date.now();
     try { j = await (await fetch('/api/terminal/lifeboat')).json(); } catch { return; }
     if (!j || !j.ok) return;
+    if (j.vps_known) vpsLifeboatAt = Math.max(vpsLifeboatAt, asked);
+    // A box with no lifeboat (too old) or one whose lifeboat failed to start:
+    // say so once, rather than an empty bar that looks like "nothing lost".
+    if (j.vps_unsupported && !vpsLbWarned)
+      toast('The VPS lifeboat is unavailable: sessions lost in a box restart cannot be restored from here');
+    vpsLbWarned = !!j.vps_unsupported;
+    // "Done" lasts only while the engine still lists the sid. Once it stops
+    // (restored, or let go), a later listing of it is new news - the box
+    // rebooted again under it - and must be offered again, without a reload.
+    const listed = new Set([...(j.local || []), ...(j.vps || []), ...(j.vps_down || [])]
+                           .map(e => e.sid));
+    for (const sid of [...lifeboatDone]) if (!listed.has(sid)) lifeboatDone.delete(sid);
     const groups = [
       ['local', j.local || [], 'lost when this Mac shut down'],
       ['vps', j.vps || [], 'lost when the VPS restarted'],
@@ -4948,14 +5466,18 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sids }) })).json();
     } catch { toast('Could not reach the app engine'); return; }
+    if (!j || (!j.restored && !j.failed && !j.moved))
+      j = { ok: false, restored: [], moved: {},
+            failed: sids.map(sid => ({ sid, error: (j && j.error) || 'no answer' })) };
     // A box session continued here has a new id: it keeps its folder and place.
     for (const [from, to] of Object.entries(j.moved || {})) {
       if (folderOf[from]) { folderOf[to] = folderOf[from]; delete folderOf[from]; }
       sessOrder = sessOrder.map(id => id === from ? to : id);
     }
+    const failedSids = new Set((j.failed || []).map(f => f.sid));
     if (what === 'dismiss') {
-      for (const sid of sids) delete folderOf[sid];
-      sessOrder = sessOrder.filter(id => !sids.includes(id));
+      for (const sid of sids) if (!failedSids.has(sid)) delete folderOf[sid];
+      sessOrder = sessOrder.filter(id => !sids.includes(id) || failedSids.has(id));
     }
     saveFolders();
     savePref('order', sessOrder);
@@ -4984,8 +5506,25 @@
       const j = await r.json();
       if (!j.ok) return;
       sessions = j.sessions || [];
+      // A name is one line. One with a tab or a newline in it (typed, pasted,
+      // or set through the API) would otherwise draw as several, or as a gap.
+      for (const s of sessions) if (typeof s.name === 'string') s.name = oneLine(s.name);
       vpsInfo = j.vps || { enabled: false, online: false, host: '' };
     } catch { return; }
+    // The box just came (back): ask its lifeboat before deciding anything is
+    // gone, rather than waiting up to ten seconds for the next poll of it.
+    // A box reboot is seen two ways: it went quiet and came back, or - a fast
+    // reboot inside the 25 s it takes to be called offline - its boot id
+    // changed. Either way its lifeboat must answer again before any vps:
+    // folder or place is let go.
+    const boot = vpsInfo.online ? (vpsInfo.boot || '') : '';
+    const rebooted = !!(boot && vpsBoot && boot !== vpsBoot);
+    if (boot) vpsBoot = boot;
+    if ((vpsInfo.online && !vpsWasOnline) || rebooted) {
+      vpsOnlineAt = Date.now();
+      vpsWasOnline = true;
+      await refreshLifeboat();
+    } else if (!vpsInfo.online) vpsWasOnline = false;
     // "Gone" means the host that owns it said so. A vps: session drops off the
     // listing every time the box blips, and treating that as death is what used
     // to throw away its pane, forget its place in the list, and - worst of the
@@ -4996,11 +5535,21 @@
     if (!booted) await refreshLifeboat();
     for (const [id, until] of lifeboatPending)
       if (live.has(id) || Date.now() > until) lifeboatPending.delete(id);
-    const settled = id => (id.startsWith('vps:') ? vpsInfo.online : true)
-                          && !live.has(id) && !lifeboatSids.has(id)
-                          && !lifeboatPending.has(id);
+    // Two strengths of "gone". A pane is cheap to rebuild, so it goes once
+    // the box says the session is not there. A folder entry or a place in
+    // the list is what the lifeboat promises back, so for a vps: session it
+    // only goes once the box's own lifeboat has answered (ready) since the
+    // box last came back; a box too old to say so never has them pruned.
+    const gone = id => (id.startsWith('vps:') ? vpsInfo.online : true)
+                       && !live.has(id) && !lifeboatSids.has(id)
+                       && !lifeboatPending.has(id);
+    const settled = id => gone(id)
+                          && (!id.startsWith('vps:') || vpsLifeboatAt >= vpsOnlineAt);
 
-    for (const id in panes) if (settled(id)) destroyPane(id);
+    // A pane torn down here changes the wall (its tile is emptied, or says the
+    // session ended), so the grid has to be drawn again below.
+    let tornDown = false;
+    for (const id in panes) if (gone(id) && destroyPane(id)) tornDown = true;
 
     if (Object.keys(folderOf).some(settled)) {
       for (const id of Object.keys(folderOf)) if (settled(id)) delete folderOf[id];
@@ -5032,7 +5581,8 @@
     for (let i = 0; i < tiles.length; i++) {
       // A session in a folder may be open - you peek at a loop from its folder -
       // so only a restored wall drops them, never a running poll.
-      if (tiles[i] && (settled(tiles[i]) || (first && isSaved(tiles[i])))) {
+      if (tiles[i] && (settled(tiles[i]) || (first && isSaved(tiles[i])))
+          && !(endedNames.has(tiles[i]) && !first)) {
         tiles[i] = null;
         pruned = true;
       }
@@ -5058,13 +5608,62 @@
 
     // Only rebuild the grid when the wall actually changed - this runs on a
     // poll, and renderGrid re-parents every xterm.
-    if (pruned || first) { saveLayout(); render(); }
+    if (pruned || first || tornDown) { saveLayout(); render(); }
     else renderLive();
   }
 
+  // ── is the engine there at all? ─────────────────────────────────────────
+  // The states poll is the heartbeat: it runs every few seconds whatever is on
+  // screen. Two misses in a row (a refused connection, not a slow answer) and
+  // the header says so instead of "ready", and a key typed into a terminal
+  // then says it was not sent - rather than vanishing without a word. It
+  // clears itself on the first answer once the engine is back.
+  //
+  // Typing is the other witness, and the quicker one: a key POST that cannot
+  // reach the engine at all (a refused connection, not an error answer) marks
+  // it offline AT ONCE (`now`), and says that what was just typed was not
+  // sent. Waiting for the second missed poll left up to ~5 s in which the
+  // first keys after the engine died vanished with the chip still on "ready".
+  // The poll stays in charge of coming back: its first answer clears it.
+  let engineDown = false, engineMisses = 0, engineNoteAt = 0;
+  function noteEngine(up, now) {
+    if (up) {
+      engineMisses = 0;
+      if (engineDown) { engineDown = false; renderHead(); toast('The engine is back'); }
+      return;
+    }
+    if (engineDown) return;
+    if (!now && ++engineMisses < 2) return;
+    engineDown = true;
+    engineMisses = Math.max(engineMisses, 2);
+    renderHead();
+    if (now) {
+      engineNoteAt = Date.now();      // engineDownKey: no second toast for the same keys
+      toast('Lost the engine - what you just typed was not sent, and nothing is until it is back');
+    } else {
+      toast('Lost the engine - nothing you type is sent until it is back');
+    }
+  }
+  const ENGINE_NO_ANSWER = 'the engine did not answer';
+  function engineDownKey(ev) {
+    if (!engineDown) return;
+    const t = ev.target;
+    if (!(t && t.classList && t.classList.contains('xterm-helper-textarea'))) return;
+    if (ev.type === 'keydown' && (ev.metaKey || /^(Shift|Control|Alt|Meta|CapsLock)$/.test(ev.key))) return;
+    const now = Date.now();
+    if (now - engineNoteAt < 4000) return;
+    engineNoteAt = now;
+    toast('Not connected to the engine - that was not sent. It reconnects by itself.');
+  }
+  window.addEventListener('keydown', engineDownKey, true);
+  window.addEventListener('paste', engineDownKey, true);
+
   async function refreshStates() {
+    let r;
+    try { r = await fetch('/api/terminal/states'); }
+    catch { noteEngine(false); return; }
+    noteEngine(true);
     try {
-      const r = await fetch('/api/terminal/states');
       const j = await r.json();
       if (j.ok) {
         states = j.states || {};
@@ -5098,12 +5697,19 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
-      const j = await r.json();
-      if (j.ok && j.session) {
+      let j = null;
+      try { j = await r.json(); } catch {}
+      if (j && j.ok && j.session) {
         await refreshSessions();
         switchTo(j.session.id);
+      } else if (j && j.needsSetup) {
+        toast('Finish setting up Mattdaemon first');
+      } else {
+        toast('Could not start a session' + (j && j.error ? ': ' + j.error : ' (HTTP ' + r.status + ')'));
       }
-    } catch {} finally { btnNew.disabled = false; }
+    } catch {
+      toast('Could not start a session: the engine did not answer');
+    } finally { btnNew.disabled = false; }
   }
   // ── which agent "+ New" starts ───────────────────────────────────────────
   // The button starts the agent you started last - one click for the thing you
@@ -5199,6 +5805,11 @@
   // every keystroke it is given, so a listener that waits its turn never runs.
   window.addEventListener('keydown', ev => {
     if (!(ev.metaKey || ev.ctrlKey)) return;
+    // A field you are typing in keeps its own keys (⌘↓ is "end of text" in a
+    // textarea, ⌘⏎ sends the bug report), and nothing behind an open dialog or
+    // sheet may change. The terminal is not a field here: it is where these
+    // shortcuts are meant to work.
+    if (topModal() || typingInField(ev.target)) return;
     // ⌘0 toggles Focus. Everything else below belongs to the strip and only
     // means anything while Focus is on, so the wall's own keys are untouched.
     if (ev.key === '0') {
@@ -5325,6 +5936,14 @@
   window.__mtsActive = () => activeSid;
   window.__mtsPanes  = () => Object.keys(panes).length;
   window.__mtsCols   = sid => (panes[sid] ? panes[sid].term.cols : 0);
+  // Which buffer xterm is on and whether it reports the mouse: after a replay
+  // these must match the pane again (see _ModeTracker in terminal_manager.py).
+  window.__mtsTermModes = sid => {
+    const t = panes[sid] && panes[sid].term;
+    if (!t) return null;
+    return { buffer: t.buffer.active.type,
+             mouse: (t.modes && t.modes.mouseTrackingMode) || '' };
+  };
   // Returns whether this switch took the warm path, decided before the switch
   // rather than read back out of a log afterwards - every measurement is written
   // from inside a requestAnimationFrame, so reading "the last one" races the
@@ -5420,10 +6039,15 @@
   window.addEventListener('online', () => reviveStreams(0, true));
 
   // ── updates ──────────────────────────────────────────────────────────────
-  // The engine asks GitHub Releases (updater.py). When there is a newer version
-  // this offers it once per launch - notes, "Update now" - and on yes the engine
-  // downloads, verifies and hands over to a script that swaps the app and
-  // starts it again. Sessions are tmux, so they are all there afterwards.
+  // The engine asks GitHub Releases (updater.py). Three places show it:
+  //   - the version label in the sidebar footer (a brass dot while an update
+  //     waits and is not skipped); clicking it opens Settings > About & updates,
+  //   - Settings > About & updates: the "Check for updates" button and exactly
+  //     one result in place (latest / ready / skipped / could not check),
+  //     Install now with progress, and Roll back when a previous copy is kept,
+  //   - the small offer bottom right, once per launch, unless that version
+  //     was skipped in the last 7 days.
+  // Release notes only ever go in through textContent: never as HTML.
   const updEl = document.getElementById('upd');
   const updTitle = document.getElementById('updTitle');
   const updSub = document.getElementById('updSub');
@@ -5431,134 +6055,418 @@
   const updMsg = document.getElementById('updMsg');
   const updBar = document.getElementById('updBar');
   const updActs = document.getElementById('updActs');
+  const verLabel = document.getElementById('verLabel');
+  const updResult = document.getElementById('updResult');
+  const updWhen = document.getElementById('updWhen');
+  const updCheckBtn = document.getElementById('setCheckUpdate');
   let updDismissed = null;      // version you said "Later" to, this launch
   let updPollTimer = null;
+  let updLast = null;           // the newest status this page has seen
+  let updChecking = null;       // the check in flight: one at a time
+  let updInstalling = false;
+  const UPD_TICK_MS = 3600 * 1000;   // updater.PAGE_TICK; the engine's TTL is 23 h
 
-  function updButton(label, cls, fn) {
-    const b = document.createElement('button');
-    b.className = cls;
-    b.textContent = label;
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function btnEl(label, cls, fn) {
+    const b = el('button', cls, label);
     b.addEventListener('click', fn);
-    updActs.appendChild(b);
     return b;
   }
+  function relTime(epochSec) {
+    if (!epochSec) return 'never';
+    const s = Math.max(0, Date.now() / 1000 - epochSec);
+    if (s < 45) return 'just now';
+    if (s < 3600) { const m = Math.round(s / 60); return m + (m === 1 ? ' minute ago' : ' minutes ago'); }
+    if (s < 86400) { const h = Math.round(s / 3600); return h + (h === 1 ? ' hour ago' : ' hours ago'); }
+    const d = Math.round(s / 86400);
+    return d === 1 ? 'yesterday' : d + ' days ago';
+  }
+  function dayName(epochSec) {
+    return new Date(epochSec * 1000).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function updButton(label, cls, fn) { return updActs.appendChild(btnEl(label, cls, fn)); }
   function updSetMsg(text, bad) {
     updMsg.textContent = text || '';
     updMsg.classList.toggle('bad', !!bad);
   }
   function closeUpdate() { updEl.classList.remove('open', 'busy'); }
 
-  async function fetchUpdate(force) {
+  async function fetchUpdate(mode) {
+    const q = mode === 'force' ? '?force=1' : mode === 'cached' ? '?cached=1' : '';
     try {
-      return await (await fetch('/api/update/status' + (force ? '?force=1' : ''))).json();
+      const r = await fetch('/api/update/status' + q);
+      if (!r.ok) return null;
+      return await r.json();
     } catch { return null; }
   }
+  async function postUpd(path, body) {
+    try {
+      return await (await fetch(path, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })).json();
+    } catch { return { ok: false, error: 'the app engine did not answer' }; }
+  }
 
+  /// Keep the label, its dot and the nav in step with what the engine says.
+  function noteStatus(st) {
+    if (!st || !st.current) return;
+    updLast = st;
+    const v = 'v' + st.current;
+    const vt = document.getElementById('verText');
+    if (vt) vt.textContent = v;
+    document.getElementById('setVersion').textContent = v;
+    // A skipped version is quiet for its week: no dot on the label or the
+    // nav. Settings still shows it (You skipped this version ... Install now).
+    const has = !!(st.available && st.release && !st.skipped);
+    if (verLabel) {
+      verLabel.classList.toggle('has-update', has);
+      verLabel.title = has
+        ? 'Mattdaemon ' + v + ' - v' + st.release.version + ' is ready'
+        : (st.available && st.release && st.skipped)
+          ? 'Mattdaemon ' + v + ' - v' + st.release.version + ' skipped'
+            + (st.skippedUntil ? ', offered again from ' + dayName(st.skippedUntil) : '')
+          : 'Mattdaemon ' + v + ' - About & updates';
+    }
+    const nav = document.querySelector('#setNav [data-pane="about"]');
+    if (nav) nav.classList.toggle('has-update', has);
+    renderRollback(st);
+  }
+
+  // ── Settings > About & updates: the one result ──
+  function setChecking(on) {
+    updCheckBtn.disabled = on;
+    updCheckBtn.classList.toggle('busy', on);
+    updCheckBtn.querySelector('.lbl').textContent = on ? 'Checking for updates...' : 'Check for updates';
+  }
+
+  function swapFailedEl(res) {
+    const card = el('div', 'ur-card bad');
+    const what = res.kind === 'rollback' ? 'Switching to v' + res.version : 'The update to v' + res.version;
+    card.appendChild(el('div', 'ur-title', what + ' did not finish'));
+    card.appendChild(el('div', 'ur-sub',
+      'Mattdaemon put v' + (res.from || '?') + ' back, so you are running that. Reason: '
+      + (res.message || 'unknown') + (res.at ? ' (' + relTime(res.at) + ')' : '')));
+    if (res.log && res.log.length) card.appendChild(el('div', 'ur-log', res.log.join('\n')));
+    const acts = el('div', 'ur-acts');
+    acts.appendChild(btnEl('OK', 'btn-ghost', async () => {
+      await postUpd('/api/update/ack');
+      if (updLast) updLast.lastResult = null;
+      card.remove();
+    }));
+    card.appendChild(acts);
+    return card;
+  }
+
+  function renderUpdError(reason) {
+    updResult.innerHTML = '';
+    const line = el('div', 'ur-err');
+    line.appendChild(el('span', '', 'Could not check for updates: ' + (reason || 'unknown error') + '.'));
+    line.appendChild(btnEl('Try again', 'btn-ghost', () => runCheck()));
+    updResult.appendChild(line);
+  }
+
+  /// The result area from a status. `fresh` = this is the answer to a check
+  /// the user just asked for; otherwise it is what was last known.
+  function renderUpd(st, fresh) {
+    if (updInstalling) return;
+    if (!fresh && updResult.querySelector('.ur-outcome')) return;   // keep what just happened
+    updResult.innerHTML = '';
+    updWhen.textContent = st && st.checkedAt ? 'Last checked ' + relTime(st.checkedAt) : '';
+    if (!st) { if (fresh) renderUpdError('the app engine did not answer'); return; }
+    if (st.lastResult && !st.lastResult.ok) updResult.appendChild(swapFailedEl(st.lastResult));
+    if (st.available && st.release) { updResult.appendChild(offerCard(st)); return; }
+    if (st.error) {
+      if (!fresh && !st.checkedAt) return;
+      const line = el('div', 'ur-err');
+      line.appendChild(el('span', '', 'Could not check for updates: ' + st.error + '.'));
+      line.appendChild(btnEl('Try again', 'btn-ghost', () => runCheck()));
+      updResult.appendChild(line);
+      return;
+    }
+    if (!st.checkedAt) return;      // never checked yet: just the button
+    const line = el('div', 'ur-line ur-ok');
+    line.appendChild(el('span', 'ur-tick', '✓'));
+    const t = el('div');
+    t.appendChild(el('div', '', 'You have the latest version (v' + st.current + ')'));
+    t.appendChild(el('div', 'ur-sub', 'Last checked ' + relTime(st.checkedAt)));
+    line.appendChild(t);
+    updResult.appendChild(line);
+    updWhen.textContent = '';
+  }
+
+  function offerCard(st) {
+    const rel = st.release;
+    const card = el('div', 'ur-card');
+    card.id = 'updCard';
+    const title = el('div', 'ur-title');
+    title.appendChild(el('i', 'ver-dot'));
+    title.appendChild(el('span', '', 'v' + rel.version + ' is ready'));
+    card.appendChild(title);
+    let sub = 'You have v' + st.current + '.';
+    if (st.skipped) sub = 'You skipped this version. ' + sub
+      + (st.skippedUntil ? ' It is offered again from ' + dayName(st.skippedUntil) + '.' : '');
+    card.appendChild(el('div', 'ur-sub', sub));
+    card.appendChild(el('div', 'ur-notes', rel.notes || 'No notes for this release.'));
+    const acts = el('div', 'ur-acts');
+    const msg = el('div', 'ur-msg');
+    if (st.canInstall) {
+      acts.appendChild(btnEl('Install now', 'btn-primary', () => startInstall(card)));
+      msg.textContent = 'Mattdaemon restarts to finish. Your sessions keep running.';
+    } else {
+      msg.textContent = "This copy can't update itself: " + (st.cannotInstall || 'unknown reason') + '.';
+      msg.classList.add('bad');
+      if (!/from source/.test(st.cannotInstall || ''))
+        acts.appendChild(btnEl('Download', 'btn-primary', () => openExternal(rel.page, 'Opened in your browser')));
+    }
+    if (!st.skipped) acts.appendChild(btnEl('Skip this version', 'linkish', () => askSkip(card, rel.version)));
+    card.appendChild(acts);
+    card.appendChild(msg);
+    return card;
+  }
+
+  /// "Skip vY?" - asked once, in place. Yes stores it for a week.
+  function askSkip(host, version, after) {
+    if (host.querySelector('.ur-confirm')) return;
+    const box = el('div', 'ur-confirm');
+    box.appendChild(el('span', '', 'Skip v' + version + '? You can still install it from Settings.'));
+    const no = btnEl('Cancel', 'btn-ghost', () => box.remove());
+    const yes = btnEl('Skip', 'btn-primary', async () => {
+      yes.disabled = no.disabled = true;
+      const r = await postUpd('/api/update/skip', { version });
+      if (!r.ok) {
+        box.querySelector('span').textContent = 'Could not skip: ' + (r.error || 'unknown error') + '.';
+        box.querySelector('span').style.color = 'var(--red)';
+        no.disabled = false;
+        return;
+      }
+      const st = await fetchUpdate('cached');
+      noteStatus(st);
+      if (settingsSheet.classList.contains('open')) renderUpd(st, false);
+      if (after) after(st);
+    });
+    box.append(yes, no);
+    host.appendChild(box);
+    no.focus();                      // the safe answer is the one under Enter
+  }
+
+  /// Install now, from the card: progress in place, then a clear outcome.
+  async function startInstall(card, opts) {
+    if (updInstalling) return;
+    updInstalling = true;
+    card.classList.remove('ur-ask');                // now it shows progress, then the outcome
+    const acts = card.querySelector('.ur-acts');
+    if (acts) acts.style.display = 'none';
+    const conf = card.querySelector('.ur-confirm');
+    if (conf) conf.remove();
+    let bar = card.querySelector('.ur-bar');
+    if (!bar) { bar = el('div', 'ur-bar'); bar.appendChild(el('i')); card.appendChild(bar); }
+    let msg = card.querySelector('.ur-msg');
+    if (!msg) { msg = el('div', 'ur-msg'); card.appendChild(msg); }
+    card.appendChild(msg);    // keep it under the bar
+    const say = (t, kind) => { msg.textContent = t; msg.className = 'ur-msg' + (kind ? ' ' + kind : ''); };
+    const fill = p => { bar.firstChild.style.width = p + '%'; };
+    const rollback = !!(opts && opts.rollback);
+    say(rollback ? 'Switching...' : 'Starting...');
+    fill(0);
+    const j = await postUpd(rollback ? '/api/update/rollback' : '/api/update/apply');
+    const fail = err => {
+      updInstalling = false;
+      clearInterval(updPollTimer);
+      bar.remove();
+      card.classList.add('ur-outcome');          // stays until you check again
+      // A swap that failed says itself what it did (see update.log); only a
+      // failure before the swap can promise that nothing changed.
+      const swap = /update\.log/.test(err || '');
+      say((rollback ? 'Switching failed: ' : 'Update failed: ') + (err || 'unknown error')
+          + (swap ? '.' : '. Nothing was changed.'), 'bad');
+      if (acts) {
+        acts.style.display = '';
+        acts.innerHTML = '';
+        acts.appendChild(btnEl('Try again', 'btn-ghost', () => {
+          if (rollback) { card.remove(); askRollback(); }
+          else { msg.remove(); startInstall(card); }
+        }));
+      }
+    };
+    if (!j.ok) { fail(j.error); return; }
+    let gone = 0;
+    clearInterval(updPollTimer);
+    updPollTimer = setInterval(async () => {
+      const st = await fetchUpdate('cached');
+      if (!st) {           // the engine has gone: the swap is under way
+        gone++;
+        fill(100);
+        say('Restarting Mattdaemon... your sessions keep running.');
+        return;
+      }
+      const job = st.job || {};
+      if (job.phase === 'downloading') {
+        fill(job.progress || 0); say('Downloading... ' + (job.progress || 0) + '%');
+      } else if (job.phase === 'verifying') {
+        fill(100); say('Checking the download...');
+      } else if (job.phase === 'installing') {
+        fill(100);
+        say((rollback ? 'Switching to v' : 'Installing v') + (job.version || '') +
+            '. Mattdaemon restarts in a moment; your sessions keep running.', 'good');
+      } else if (job.phase === 'installed') {
+        // Done; the app restarts with it. Stays locked (updInstalling) so the
+        // outcome stays on screen until then.
+        clearInterval(updPollTimer);
+        card.classList.add('ur-outcome');
+        fill(100);
+        say((rollback ? 'Now on v' : 'Installed v') + (job.version || '')
+            + '. Mattdaemon is restarting with it.', 'good');
+      } else if (job.phase === 'error') {
+        fail(job.error);
+      }
+    }, 600);
+  }
+
+  async function runCheck() {
+    if (updChecking || updInstalling) return updChecking;
+    setChecking(true);
+    updResult.innerHTML = '';
+    const line = el('div', 'ur-checking');
+    line.appendChild(el('span', 'spin light'));
+    line.appendChild(el('span', '', 'Checking for updates...'));
+    updResult.appendChild(line);
+    updWhen.textContent = '';
+    updChecking = (async () => {
+      const t0 = Date.now();
+      const st = await fetchUpdate('force');
+      const rest = 450 - (Date.now() - t0);      // no flash of a spinner
+      if (rest > 0) await sleep(rest);
+      return st;
+    })();
+    let st = null;
+    try { st = await updChecking; } finally { updChecking = null; setChecking(false); }
+    noteStatus(st);
+    renderUpd(st, true);
+    return st;
+  }
+
+  // ── roll back ──
+  function renderRollback(st) {
+    const sect = document.getElementById('setRollbackSect');
+    const rb = st && st.rollback;
+    sect.style.display = rb ? '' : 'none';
+    if (!rb) return;
+    document.getElementById('setRollbackName').textContent = 'v' + rb.version + ' is kept';
+    document.getElementById('setRollback').textContent = rbLabel(rb);
+  }
+  /// Says the real direction: back to an older copy, or forward again to the
+  /// newer one you left.
+  function rbLabel(rb) {
+    return (rb.direction === 'forward' ? 'Return to v' : 'Go back to v') + rb.version;
+  }
+  function askRollback() {
+    const host = document.getElementById('rbResult');
+    const rb = updLast && updLast.rollback;
+    if (!rb || updInstalling) return;
+    host.innerHTML = '';
+    const card = el('div', 'ur-card ur-ask');      // a question until it is answered
+    const fwd = rb.direction === 'forward';
+    card.appendChild(el('div', 'ur-title', rbLabel(rb) + '?'));
+    card.appendChild(el('div', 'ur-sub', 'Mattdaemon restarts with v' + rb.version
+      + '. Your sessions keep running, and v' + updLast.current + ' is kept so you can '
+      + (fwd ? 'go back again.' : 'return to it. It is not offered again for a week.')));
+    const acts = el('div', 'ur-acts');
+    acts.appendChild(btnEl(fwd ? 'Return' : 'Go back', 'btn-primary', () => startInstall(card, { rollback: true })));
+    const cancel = btnEl('Cancel', 'btn-ghost', () => { host.innerHTML = ''; });
+    acts.appendChild(cancel);
+    card.appendChild(acts);
+    host.appendChild(card);
+    cancel.focus();                  // the safe answer is the one under Enter
+  }
+  document.getElementById('setRollback').addEventListener('click', askRollback);
+
+  // ── the offer bottom right ──
   function showOffer(st) {
     const rel = st.release;
     updEl.classList.remove('busy');
-    updTitle.textContent = 'Mattdaemon ' + rel.version + ' is ready';
-    updSub.textContent = 'You have ' + st.current + '. What is new:';
+    updTitle.textContent = 'Mattdaemon v' + rel.version + ' is ready';
+    updSub.textContent = 'You have v' + st.current + '. What is new:';
     updNotes.textContent = rel.notes || 'No notes for this release.';
     updActs.innerHTML = '';
     updSetMsg('');
     if (st.canInstall) {
       updSetMsg('Mattdaemon restarts to finish. Your sessions keep running.');
-      updButton('Update now', 'btn-primary', startUpdate);
-      updButton('Later', 'btn-ghost', () => { updDismissed = rel.version; closeUpdate(); });
+      updButton('Update now', 'btn-primary', () => {
+        closeUpdate();
+        openSettings('about');
+        const card = document.getElementById('updCard');
+        if (card) startInstall(card);
+      });
     } else {
       updSetMsg("This copy can't update itself: " + (st.cannotInstall || 'unknown reason') + '.', true);
       // A source checkout (WSL, a dev clone) updates with git, not a download.
       if (!/from source/.test(st.cannotInstall || ''))
         updButton('Download', 'btn-primary', () => openExternal(rel.page, 'Opened in your browser'));
-      updButton('Later', 'btn-ghost', () => { updDismissed = rel.version; closeUpdate(); });
     }
-    updButton('Skip this version', 'linkish', async () => {
-      try {
-        await fetch('/api/update/skip', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ version: rel.version }) });
-      } catch {}
-      closeUpdate();
-      toast('Skipped ' + rel.version + ' - Settings can still install it');
+    updButton('Later', 'btn-ghost', () => { updDismissed = rel.version; closeUpdate(); });
+    updButton('Skip this version', 'linkish', () => {
+      updActs.style.display = 'none';
+      askSkip(updEl, rel.version, () => { closeUpdate(); toast('Skipped v' + rel.version + ' for a week - Settings can still install it'); });
+      const c = updEl.querySelector('.ur-confirm');
+      if (c) c.querySelector('.btn-ghost').addEventListener('click', () => { updActs.style.display = ''; });
     });
+    updActs.style.display = '';
+    updEl.querySelectorAll('.ur-confirm').forEach(c => c.remove());
     updEl.classList.add('open');
   }
 
   function showJustUpdated(ju) {
     updEl.classList.remove('busy');
-    updTitle.textContent = 'Updated to ' + ju.version;
-    updSub.textContent = ju.from ? 'From ' + ju.from + '. What is new:' : 'What is new:';
+    updTitle.textContent = (ju.rollback ? (ju.direction === 'forward' ? 'Back on v' : 'Went back to v')
+                                        : 'Updated to v') + ju.version;
+    updSub.textContent = ju.from ? 'From v' + ju.from + (ju.notes ? '. What is new:' : '.') : 'What is new:';
     updNotes.textContent = ju.notes || '';
     updSetMsg('');
     updActs.innerHTML = '';
-    updButton('Nice', 'btn-primary', async () => {
-      closeUpdate();
-      try { await fetch('/api/update/ack', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch {}
-    });
+    updButton('Nice', 'btn-primary', async () => { closeUpdate(); await postUpd('/api/update/ack'); });
     updEl.classList.add('open');
   }
 
-  async function startUpdate() {
-    updEl.classList.add('busy');
-    updBar.style.width = '0';
-    updSetMsg('Starting...');
-    let j = {};
-    try {
-      j = await (await fetch('/api/update/apply', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
-    } catch { j = { ok: false, error: 'the app engine did not answer' }; }
-    if (!j.ok) { updFailed(j.error); return; }
-    clearInterval(updPollTimer);
-    updPollTimer = setInterval(pollUpdate, 600);
-  }
-
-  function updFailed(err) {
-    clearInterval(updPollTimer);
+  function showSwapFailed(res) {
     updEl.classList.remove('busy');
-    updSetMsg('Update failed: ' + (err || 'unknown error') + '. Nothing was changed.', true);
+    updTitle.textContent = (res.kind === 'rollback' ? 'Switching to v' : 'The update to v') + res.version + ' did not finish';
+    updSub.textContent = 'v' + (res.from || '?') + ' was put back, so nothing changed.';
+    updNotes.textContent = res.message || '';
+    updSetMsg('');
+    updActs.innerHTML = '';
+    updButton('Details', 'btn-ghost', () => { closeUpdate(); openSettings('about'); });
+    updButton('OK', 'btn-primary', async () => { closeUpdate(); await postUpd('/api/update/ack'); });
+    updEl.classList.add('open');
   }
 
-  async function pollUpdate() {
-    let st;
-    try { st = await (await fetch('/api/update/status')).json(); }
-    catch { updSetMsg('Restarting...'); return; }   // the engine has gone: the swap is under way
-    const job = st.job || {};
-    if (job.phase === 'downloading') {
-      updBar.style.width = (job.progress || 0) + '%';
-      updSetMsg('Downloading... ' + (job.progress || 0) + '%');
-    } else if (job.phase === 'verifying') {
-      updBar.style.width = '100%';
-      updSetMsg('Checking the download...');
-    } else if (job.phase === 'installing') {
-      updBar.style.width = '100%';
-      updSetMsg('Restarting Mattdaemon...');
-    } else if (job.phase === 'error') {
-      updFailed(job.error);
-    }
-  }
-
-  async function checkForUpdate(manual) {
-    const st = await fetchUpdate(manual);
-    const verEl = document.getElementById('setVersion');
-    if (st && verEl) verEl.textContent = 'Version ' + st.current;
-    if (!st) { if (manual) toast('Could not check for updates'); return; }
+  async function checkForUpdate() {
+    const st = await fetchUpdate('');
+    if (!st) return;
+    noteStatus(st);
+    if (settingsSheet.classList.contains('open') && !updChecking) renderUpd(st, false);
+    if (updEl.classList.contains('open')) return;
+    if (st.lastResult && !st.lastResult.ok) { showSwapFailed(st.lastResult); return; }
     if (st.justUpdated) { showJustUpdated(st.justUpdated); return; }
-    if (st.available && st.release) {
-      if (manual || (!st.skipped && updDismissed !== st.release.version)) showOffer(st);
-      return;
-    }
-    if (manual) toast(st.error ? 'Could not check: ' + st.error : 'You have the latest version (' + st.current + ')');
+    if (st.available && st.release && !st.skipped && updDismissed !== st.release.version) showOffer(st);
   }
 
-  document.getElementById('setCheckUpdate').addEventListener('click', () => checkForUpdate(true));
-  // Shortly after start (the engine checks GitHub on the first ask), then once
-  // a day for a window that stays open; the engine caches for 24h as well.
+  updCheckBtn.addEventListener('click', () => runCheck());
+  if (verLabel) verLabel.addEventListener('click', () => openSettings('about', verLabel));
+  // The label is there at once, from the engine's cache (never the network).
+  fetchUpdate('cached').then(noteStatus);
+  // Shortly after start (the engine checks GitHub on the first ask), then every
+  // hour: the engine only goes to GitHub when its answer is 23 h old, so this
+  // is one real check a day (updater.CHECK_TTL says why not exactly 24 h).
   // Only the main window offers it; a popped-out session window stays quiet.
   if (!soloSid) {
-    setTimeout(() => checkForUpdate(false), 4000);
-    setInterval(() => { if (!updEl.classList.contains('open')) checkForUpdate(false); }, 24 * 3600 * 1000);
+    setTimeout(checkForUpdate, 4000);
+    setInterval(checkForUpdate, UPD_TICK_MS);
   }
 
   // ── first run ────────────────────────────────────────────────────────────
@@ -5970,21 +6878,143 @@
     note.style.whiteSpace = 'pre-line';
   }
 
-  async function openSettings() {
-    await fetchSetupState(true);
-    renderSettings();
+  /// Settings opens at once, from what the page already has: the setup state
+  /// it loaded at start and the engine's cached update answer. Then the slow
+  /// parts fill in: each account's sign-in (a CLI call per account, which is
+  /// what used to hold the whole panel back for 1-5 s) and the box's version.
+  function showPane(name) {
+    for (const b of document.querySelectorAll('#setNav button'))
+      b.classList.toggle('on', b.dataset.pane === name);
+    for (const p of document.querySelectorAll('#settingsSheet .set-pane'))
+      p.classList.toggle('on', p.dataset.pane === name);
+  }
+  for (const b of document.querySelectorAll('#setNav button'))
+    b.addEventListener('click', () => showPane(b.dataset.pane));
+
+  function accountsSkeleton() {
+    const list = document.getElementById('setAccounts');
+    list.innerHTML = '';
+    const n = (setupState && (setupState.accounts || []).length) || 1;
+    for (let i = 0; i < n; i++) list.appendChild(el('span', 'skel skel-row'));
+  }
+
+  let boxAsked = 0;
+  async function renderBoxVersion() {
+    const out = document.getElementById('setBoxVersion');
+    const mac = 'Mac app v' + ((updLast && updLast.current) || '...');
+    out.textContent = mac;
+    if (setupState && setupState.vps && !setupState.vps.configured) {
+      out.textContent = mac + '   \u00b7   no VPS connected';
+      return;
+    }
+    const ask = ++boxAsked;
+    out.append('   \u00b7   box ');
+    out.appendChild(el('span', 'skel inline'));
+    let b = null;
+    try { b = await (await fetch('/api/update/box')).json(); } catch {}
+    if (ask !== boxAsked) return;
+    const m = 'Mac app v' + ((updLast && updLast.current) || '...');
+    if (!b || !b.configured) out.textContent = m + (b ? '   \u00b7   no VPS connected' : '   \u00b7   box: unknown');
+    else if (b.version) out.textContent = m + '   \u00b7   box v' + b.version;
+    else out.textContent = m + '   \u00b7   box: ' + (b.state === 'unknown' ? 'unknown (not answering)' : 'not reported');
+  }
+
+  let settingsAsk = 0;
+  let settingsOpener = null;
+  /// `opener` gets focus back on close. Passed in because WebKit does not
+  /// focus a button you click, so document.activeElement cannot say.
+  function openSettings(pane, opener) {
+    if (!settingsSheet.classList.contains('open')) {
+      const a = document.activeElement;
+      settingsOpener = opener || (a && a !== document.body ? a : null);
+    }
+    showPane(pane || 'about');
+    if (setupState) renderSettings();
+    accountsSkeleton();
     settingsSheet.classList.add('open');
+    const navOn = settingsSheet.querySelector('.set-nav button.on');
+    if (navOn) navOn.focus();
     setMsg(settingsMsg, '', '');
+    if (updChecking) { /* the spinner stays */ }
+    else if (updLast) renderUpd(updLast, false);
+    else fetchUpdate('cached').then(st => { noteStatus(st); if (!updChecking) renderUpd(st, false); });
+    renderBoxVersion();
     renderHealth();
+    // The slow part, after the panel is up. Only the accounts are redrawn from
+    // it, so nothing you have started typing is overwritten.
+    const ask = ++settingsAsk;
+    const first = !setupState;
+    fetchSetupState(true).then(() => {
+      if (ask !== settingsAsk || !settingsSheet.classList.contains('open')) return;
+      if (first) renderSettings();
+      else renderAccounts(setupState);
+    }).catch(() => {
+      if (ask !== settingsAsk) return;
+      if (setupState) renderAccounts(setupState);
+      setMsg(settingsMsg, 'Could not read the accounts just now.', 'bad');
+    });
   }
 
   document.getElementById('setHealthRefresh').addEventListener('click', renderHealth);
 
-  document.getElementById('btnSettings').addEventListener('click', openSettings);
-  document.getElementById('settingsClose').addEventListener(
-    'click', () => settingsSheet.classList.remove('open'));
-  document.getElementById('settingsDone').addEventListener(
-    'click', () => settingsSheet.classList.remove('open'));
+  document.getElementById('btnSettings').addEventListener('click',
+    () => openSettings('about', document.getElementById('btnSettings')));
+  document.getElementById('settingsClose').addEventListener('click', () => closeSettings());
+  document.getElementById('settingsDone').addEventListener('click', () => closeSettings());
+
+  /// Closing gives focus back to whatever opened the sheet (the version label,
+  /// the gear, the offer popup), so the keyboard is never left nowhere.
+  function closeSettings() {
+    if (!settingsSheet.classList.contains('open')) return;
+    settingsSheet.classList.remove('open');
+    const back = settingsOpener;
+    settingsOpener = null;
+    if (back && document.contains(back) && back.offsetParent !== null) {
+      try { back.focus(); } catch {}
+    } else if (verLabel) {
+      try { verLabel.focus(); } catch {}
+    }
+  }
+
+  function sheetFocusables() {
+    const card = settingsSheet.querySelector('.card');
+    return [...card.querySelectorAll(
+      'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"]), [contenteditable="true"]')]
+      .filter(e => !e.disabled && e.offsetParent !== null);
+  }
+
+  // Esc closes Settings - but anything open on top of it goes first: a modal
+  // (its own handler runs earlier and claims the key), a rename in progress,
+  // or a "Skip?" / "Roll back?" question inside the sheet. Tab and Shift-Tab
+  // stay inside the sheet while it is open.
+  document.addEventListener('keydown', ev => {
+    if (!settingsSheet.classList.contains('open')) return;
+    if (document.querySelector('.modal-backdrop.open, #bugBackdrop.open')) return;
+    if (ev.key === 'Escape') {
+      if (ev.defaultPrevented) return;
+      ev.preventDefault();
+      // An install or roll back under way: its progress, and then its
+      // outcome, stay on screen. Esc does nothing until it is over.
+      if (updInstalling) return;
+      const ask = settingsSheet.querySelector('.ur-confirm, .ur-card.ur-ask');
+      if (ask) {
+        const cancel = [...ask.querySelectorAll('button')].find(b => b.textContent === 'Cancel');
+        if (cancel) cancel.click(); else ask.remove();
+        (settingsSheet.querySelector('.set-nav button.on') || settingsSheet).focus();
+        return;
+      }
+      closeSettings();
+      return;
+    }
+    if (ev.key !== 'Tab') return;
+    const items = sheetFocusables();
+    if (!items.length) { ev.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    const here = document.activeElement;
+    const inside = settingsSheet.contains(here);
+    if (ev.shiftKey && (here === first || !inside)) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && (here === last || !inside)) { ev.preventDefault(); first.focus(); }
+  });
 
   document.getElementById('setPick').addEventListener(
     'click', () => chooseFolder(setFolder, setBrowse));
@@ -6076,6 +7106,7 @@
     if (!nm) return;
     nm.textContent = a.label;
     nm.contentEditable = 'true';
+    limitEditable(nm);
     nm.focus();
     document.getSelection().selectAllChildren(nm);
     let finished = false;
@@ -6083,7 +7114,7 @@
       if (finished) return;               // Enter, then the blur it causes
       finished = true;
       nm.contentEditable = 'false';
-      const v = nm.textContent.trim();
+      const v = cleanName(nm.textContent);
       if (commit && v && v !== a.label) {
         const res = await postJSON('/api/setup/account/rename', { id: a.id, label: v });
         if (!res.ok) setMsg(settingsMsg, res.error || 'Could not rename.', 'bad');
@@ -6170,10 +7201,15 @@
     refreshSessions();
   });
 
-  document.getElementById('setRerun').addEventListener('click', async () => {
-    await postJSON('/api/setup/reset', {});
-    settingsSheet.classList.remove('open');
-    openSetup();
+  document.getElementById('setRerun').addEventListener('click', () => {
+    askConfirm('Run first-time setup again?',
+      'New sessions cannot start until setup is finished again, and it may ask you to sign in to Claude.'
+      + ' Your running sessions are not touched.',
+      'Run setup', async () => {
+        await postJSON('/api/setup/reset', {});
+        settingsSheet.classList.remove('open');
+        openSetup();
+      });
   });
 
   // ── boot ─────────────────────────────────────────────────────────────────
@@ -6242,8 +7278,19 @@
   function syncBugShot() {
     bugEls.shotRow.classList.toggle('on', !!(bugEls.shot.checked && bugShotData));
   }
+  // Where focus goes back to when a dialog closes: whatever had it when the
+  // dialog opened - the Settings sheet, a field - not always the terminal,
+  // which would then take the next keys as typing into a shell.
+  function focusBack(el) {
+    if (el && el !== document.body && el.isConnected && el.offsetParent !== null) {
+      try { el.focus(); return true; } catch {}
+    }
+    return false;
+  }
+  let bugBack = null;
   async function openBugReport() {
     if (bugEls.back.classList.contains('open')) return;
+    bugBack = document.activeElement;
     bugShotData = await takeBugShot();
     bugEls.shotImg.src = bugShotData || '';
     bugEls.shotRow.style.display = bugShotData ? '' : 'none';
@@ -6259,8 +7306,13 @@
     bugEls.back.classList.remove('open');
     bugShotData = null;
     bugEls.shotImg.src = '';
-    const t = panes[activeSid];
-    if (t && t.term) setTimeout(() => { try { t.term.focus(); } catch {} }, 0);
+    const back = bugBack;
+    bugBack = null;
+    setTimeout(() => {
+      if (focusBack(back)) return;
+      const t = panes[activeSid];
+      if (t && t.term && !topModal()) { try { t.term.focus(); } catch {} }
+    }, 0);
   }
   async function sendBugReport() {
     const text = bugEls.text.value.trim();
@@ -6304,8 +7356,10 @@
   bugEls.shot.addEventListener('change', syncBugShot);
   bugEls.back.addEventListener('click', ev => { if (ev.target === bugEls.back) closeBugReport(); });
   bugEls.back.addEventListener('keydown', ev => {
+    if (topModal() !== 'bug') return;
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeBugReport(); }
     else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); sendBugReport(); }
+    else if (ev.key === 'Tab') trapTab(ev, bugEls.back);
   });
 
   function startApp() {

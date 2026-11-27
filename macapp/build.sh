@@ -8,7 +8,11 @@ cd "$(dirname "$0")"
 
 # Usage: ./build.sh [release|debug] [--install]
 #   --install  also puts the app in ~/Applications (or $MATTDAEMON_INSTALL_DIR),
-#              quitting a running copy first and starting it again after.
+#              quitting a running copy first and starting it again after. The
+#              app it replaces is kept as the updater's previous copy (see
+#              install-app.sh), never deleted.
+#   MATTDAEMON_BUILD_OUT=<path>/Mattdaemon.app puts the finished app there
+#              instead of macapp/build/ (install-test.sh builds into a temp dir).
 CONFIG="release"
 INSTALL=0
 for arg in "$@"; do
@@ -22,7 +26,9 @@ echo "==> swift build -c $CONFIG"
 swift build -c "$CONFIG"
 
 BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)"
-OUT="build/Mattdaemon.app"
+OUT="${MATTDAEMON_BUILD_OUT:-build/Mattdaemon.app}"
+# It is rm -rf'd below before the copy, so it must name a Mattdaemon.app.
+[[ "$(basename "$OUT")" == "Mattdaemon.app" ]] || { echo "!! MATTDAEMON_BUILD_OUT must end in /Mattdaemon.app" >&2; exit 2; }
 
 # The bundle is assembled and signed in a temporary folder OUTSIDE the repo and
 # only then copied to build/. A repo under ~/Desktop or ~/Documents is usually
@@ -43,7 +49,10 @@ cp "$BIN_PATH/MLSuiteTerminal" "$APP/Contents/MacOS/MLSuiteTerminal"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # The version lives in one place, ../VERSION, which release.sh bumps. Stamped
 # into the bundle here so Finder, About and the updater all agree on it.
-VERSION="$(tr -d '[:space:]' < ../VERSION)"
+# release.sh passes the version it is about to release as MATTDAEMON_VERSION,
+# so ../VERSION is only written once that build has succeeded.
+VERSION="${MATTDAEMON_VERSION:-$(tr -d '[:space:]' < ../VERSION)}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "!! bad version '$VERSION'" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$APP/Contents/Info.plist"
 echo "==> Version $VERSION"
@@ -59,7 +68,7 @@ cp ../setup.py "$APP/Contents/Resources/setup.py"
 cp ../lifeboat.py "$APP/Contents/Resources/lifeboat.py"
 cp ../updater.py "$APP/Contents/Resources/updater.py"
 cp ../bugreport.py "$APP/Contents/Resources/bugreport.py"
-cp ../VERSION "$APP/Contents/Resources/VERSION"
+echo "$VERSION" > "$APP/Contents/Resources/VERSION"
 rm -rf "$APP/Contents/Resources/static"
 cp -R ../static "$APP/Contents/Resources/static"
 
@@ -124,41 +133,10 @@ if [[ "$INSTALL" != 1 ]]; then
     exit 0
 fi
 
-# 5. Install. Copied from the clean staged bundle, never from build/: a repo in
-#    an iCloud folder hands its attributes on to anything copied out of it, and
-#    the installed app would then fail a strict signature check. --noextattr
-#    keeps them off; Finder can still tag the bundle folder itself with
-#    FinderInfo the moment it appears, so that is stripped too before checking.
-DEST_DIR="${MATTDAEMON_INSTALL_DIR:-$HOME/Applications}"
-DEST="$DEST_DIR/Mattdaemon.app"
-BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")"
-
-# Sessions live in tmux, so quitting the app loses nothing - they are all
-# there again when it starts. Replacing a bundle that is running is what breaks.
-WAS_RUNNING=0
-if pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1; then
-    WAS_RUNNING=1
-    echo "==> Quitting the running Mattdaemon"
-    osascript -e "quit app id \"$BUNDLE_ID\"" >/dev/null 2>&1 || true
-    for _ in $(seq 1 20); do
-        pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1 || break
-        sleep 0.5
-    done
-    if pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1; then
-        echo "!! Mattdaemon did not quit - close it and run again" >&2
-        exit 1
-    fi
-fi
-
-echo "==> Installing to $DEST"
-mkdir -p "$DEST_DIR"
-rm -rf "$DEST"
-ditto --noextattr --noqtn "$APP" "$DEST"
-xattr -rd com.apple.FinderInfo "$DEST" 2>/dev/null || true
-codesign --verify --deep --strict "$DEST"
-
-if [[ "$WAS_RUNNING" == 1 ]]; then
-    echo "==> Starting it again"
-    open "$DEST"
-fi
-echo "==> Installed: $DEST"
+# 5. Install, through install-app.sh: the new bundle is checked first, a
+#    running copy is quit (tmux sessions survive), and the installed app is
+#    MOVED into the updater's kept slot instead of deleted, so Settings offers
+#    "Go back to v<it>" and nothing is lost. Installed from the clean staged
+#    bundle, never from build/: a repo in an iCloud folder hands its
+#    attributes on to anything copied out of it.
+./install-app.sh "$APP" --open if-running

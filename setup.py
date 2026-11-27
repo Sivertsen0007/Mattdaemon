@@ -82,11 +82,41 @@ _cache = {"auth": (0.0, None), "version": (0.0, None), "bin": (0.0, None)}
 
 # ── config file ────────────────────────────────────────────────────────────
 
+_SELFTEST_FLAGS = ("--selftest", "--selftest-multi", "--selftest-setup",
+                   "--selftest-handover")
+
+
+def is_test_run():
+    """True when this process is a test: a test_*.py, pytest, a selftest, or MTS_TEST.
+
+    The guards that keep tests off the user's real tmux server, logs and config
+    key off this, so a test that forgets to isolate itself fails loudly instead
+    of quietly working on the sessions the user is typing into.
+    """
+    if os.environ.get("MTS_TEST") or os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    # Under pytest the script is pytest itself (or pytest/__main__.py for
+    # `python3 -m pytest`), never the test_*.py, so the name check below
+    # misses it; pytest is imported before any test module is collected.
+    if "pytest" in sys.modules or "_pytest" in sys.modules:
+        return True
+    argv = sys.argv or [""]
+    base = os.path.basename(argv[0] or "")
+    if base.startswith("test_") or base in ("pytest", "py.test"):
+        return True
+    if base == "__main__.py" and os.path.basename(os.path.dirname(argv[0])) == "pytest":
+        return True
+    return any(a in _SELFTEST_FLAGS for a in argv[1:])
+
+
 def user_config_path():
     """The one file this app writes. Per-user, outside the bundle."""
     override = os.environ.get("MTS_CONFIG")
     if override:
         return os.path.abspath(os.path.expanduser(override))
+    if is_test_run():
+        raise RuntimeError("a test must set MTS_CONFIG: refusing to use the "
+                           "real per-user config (see testenv.py)")
     if sys.platform == "darwin":
         base = os.path.expanduser("~/Library/Application Support/" + APP_SUPPORT_NAME)
     else:

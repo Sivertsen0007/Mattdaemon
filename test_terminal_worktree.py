@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 
+import testenv  # noqa: E402
+testenv.isolate("worktree")
 TMP = tempfile.mkdtemp(prefix="wt-test-")
 REPO = os.path.join(TMP, "repo")
 ROOT = os.path.join(TMP, "worktrees")

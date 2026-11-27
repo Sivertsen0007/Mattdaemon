@@ -27,8 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 # Must contain "mlsterm": the hook only acts inside Mattdaemon's own socket.
-SOCKET = "mlsterm-lifeboat-test"
-os.environ["MTS_TMUX_SOCKET"] = SOCKET
+import testenv  # noqa: E402
+SOCKET = testenv.isolate("lifeboat")
 HOOK = os.path.expanduser("~/.claude/hooks/webterm-state.sh")
 
 import terminal_manager as tm  # noqa: E402

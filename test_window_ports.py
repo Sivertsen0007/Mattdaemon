@@ -17,6 +17,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import testenv  # noqa: E402
+testenv.isolate("winports")
 tmp = tempfile.mkdtemp(prefix="mts-winports-")
 os.environ["MTS_CONFIG"] = os.path.join(tmp, "mts-config.json")
 import server  # noqa: E402

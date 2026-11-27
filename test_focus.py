@@ -32,8 +32,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-SOCKET = "mlsterm-focus-test"
-os.environ["MTS_TMUX_SOCKET"] = SOCKET
+import testenv  # noqa: E402
+SOCKET = testenv.isolate("focus")            # never the live -L mlsterm
 
 passed = failed = 0
 
@@ -434,4 +434,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    testenv.exit(main())

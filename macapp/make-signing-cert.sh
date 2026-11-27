@@ -19,6 +19,8 @@
 # builds without running this script still gets an ad-hoc build that works.
 #
 # Run once:  ./make-signing-cert.sh
+# Then back the key up at once - see SIGNING.md. Losing it means no installed
+# copy can ever be updated again.
 # Then:      ./build.sh          (picks it up automatically)
 
 set -euo pipefail

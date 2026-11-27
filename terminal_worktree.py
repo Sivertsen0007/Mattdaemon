@@ -402,10 +402,16 @@ def validate_base(base):
 
 
 def slugify(name):
-    """A human name becomes the id. Anything not [a-z0-9] becomes a dash."""
+    """A human name becomes the id. Anything not [a-z0-9] becomes a dash.
+
+    A leading "wt/" is the branch prefix typed by hand, not part of the name:
+    "wt/foo" becomes id foo and branch wt/foo, not wt/wt-foo. index.html's
+    wtSlug shows the same rule as a preview before Create (test_ui_final.py
+    holds the two together)."""
     if not isinstance(name, str):
         raise WorktreeError("worktree name must be text")
-    slug = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+    bare = re.sub(r"^(?:wt/+)+", "", name.strip().lower())
+    slug = re.sub(r"[^a-z0-9]+", "-", bare).strip("-")
     slug = re.sub(r"-{2,}", "-", slug)[:48].strip("-")
     if not slug:
         raise WorktreeError(
@@ -494,6 +500,202 @@ def seed(wt_id, repo):
     return linked
 
 
+SEED_EXCLUDE = "mts-seed-exclude"
+
+
+def _effective_excludes_file(path):
+    """The core.excludesFile git would use in `path` today, or the default
+    global ignore file, or "" when there is none."""
+    r = _git("config", "--path", "--get", "core.excludesFile", cwd=path, timeout=10)
+    f = (r.stdout or "").strip() if r.returncode == 0 else ""
+    if not f:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+            os.path.expanduser("~"), ".config")
+        f = os.path.join(base, "git", "ignore")
+    return f if os.path.isfile(f) else ""
+
+
+# Two worktree creates in one repo at once both wrote .git/config (turning on
+# extensions.worktreeConfig, then the per-worktree excludesFile), and git
+# refuses a second writer outright ("could not lock config file"), so one of
+# them silently got no exclude and a plain `git add -A` in it committed the
+# seeded .env symlink. Config writes for one repo are serialised: a thread
+# lock within this engine and an flock on a file in the temp folder (keyed by
+# the repo's common git dir, never written into the repo) across engines.
+# Each write is retried while another writer (`git push -u` elsewhere, a cron)
+# holds git's own lock, and the result is read back before it counts.
+_CFG_LOCKS = {}
+_CFG_LOCKS_GUARD = __import__("threading").Lock()
+
+
+class _RepoConfigLock(object):
+    def __init__(self, common_dir):
+        import hashlib
+        import tempfile
+        key = hashlib.sha1(os.path.realpath(common_dir).encode("utf-8")).hexdigest()[:16]
+        with _CFG_LOCKS_GUARD:
+            self._t = _CFG_LOCKS.setdefault(key, __import__("threading").Lock())
+        self._path = os.path.join(tempfile.gettempdir(), "mts-gitcfg-%d-%s.lock" % (os.getuid(), key))
+        self._fh = None
+
+    def __enter__(self):
+        self._t.acquire()
+        try:
+            import fcntl
+            self._fh = open(self._path, "a")
+            fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
+        except (OSError, ImportError):
+            self._fh = None            # the thread lock still holds
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self._fh is not None:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+                self._fh.close()
+        finally:
+            self._t.release()
+        return False
+
+
+def _git_config_write(path, *args):
+    """`git config <args>` in `path`, retried while git's own lock is held."""
+    r = None
+    for attempt in range(12):
+        r = _git("config", *args, cwd=path, timeout=10)
+        if r.returncode == 0:
+            return r
+        if "lock" not in ((r.stderr or "") + (r.stdout or "")).lower():
+            return r
+        time.sleep(0.05 * (attempt + 1))
+    return r
+
+
+def exclude_seeded(path, rels):
+    """Make git itself ignore the seeded paths in this one worktree.
+
+    So even a plain `git add -A && git commit` typed in the checkout (by a
+    person, or by Claude) never commits them. A linked worktree does not read
+    $GIT_DIR/info/exclude, and the shared .git/info/exclude would hide the real
+    .env in the main checkout too, so it is a per-worktree core.excludesFile
+    (extensions.worktreeConfig + `git config --worktree`) pointing at a file in
+    this worktree's own git dir, which goes when the worktree does. That
+    setting replaces the global ignore file in this checkout, so the global
+    file's patterns are copied in first. The user's .git/info/exclude and global
+    config are never written. Returns True when the exclude is in place.
+    """
+    if not rels:
+        return False
+    gd = _git("rev-parse", "--absolute-git-dir", cwd=path, timeout=10)
+    gitdir = (gd.stdout or "").strip() if gd.returncode == 0 else ""
+    if not gitdir or not os.path.isdir(gitdir):
+        return False
+    # Turning worktreeConfig on is only safe when the shared config does not
+    # carry per-checkout keys (core.bare / core.worktree) that would then have
+    # to move; leave such a repo alone (the status filter still applies).
+    for key in ("core.bare", "core.worktree"):
+        v = _git("config", "--local", "--get", key, cwd=path, timeout=10)
+        if v.returncode == 0 and (v.stdout or "").strip() not in ("", "false"):
+            return False
+    lines = []
+    g = _effective_excludes_file(path)
+    if g:
+        try:
+            with open(g, encoding="utf-8", errors="replace") as fh:
+                lines.append(fh.read().rstrip("\n"))
+        except OSError:
+            pass
+    lines.append("# seeded by Mattdaemon (symlinks to the main checkout's config)")
+    lines += ["/" + rel for rel in rels]
+    excl = os.path.join(gitdir, SEED_EXCLUDE)
+    try:
+        with open(excl, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(l for l in lines if l) + "\n")
+    except OSError:
+        return False
+    cd = _git("rev-parse", "--git-common-dir", cwd=path, timeout=10)
+    common = (cd.stdout or "").strip() if cd.returncode == 0 else ""
+    if common and not os.path.isabs(common):
+        common = os.path.join(path, common)
+    with _RepoConfigLock(common or gitdir):
+        cur = _git("config", "--get", "extensions.worktreeConfig", cwd=path, timeout=10)
+        if (cur.stdout or "").strip().lower() != "true":
+            # Only written when not already on: the shared config is the file
+            # every other writer in this repo contends for.
+            on = _git_config_write(path, "extensions.worktreeConfig", "true")
+            if on is None or on.returncode != 0:
+                return False
+        w = _git_config_write(path, "--worktree", "core.excludesFile", excl)
+        if w is None or w.returncode != 0:
+            return False
+        # Read back: what counts is what git will use, not that a write said ok.
+        got = _git("config", "--worktree", "--get", "core.excludesFile", cwd=path, timeout=10)
+        ext = _git("config", "--get", "extensions.worktreeConfig", cwd=path, timeout=10)
+        return ((got.stdout or "").strip() == excl
+                and (ext.stdout or "").strip().lower() == "true")
+
+
+def seeded_paths(wt_id):
+    """The SEED_PATHS this checkout holds as our own symlinks, untracked.
+
+    They are config we put there, not work: they must never make a fresh
+    worktree read as dirty, and Finish must never commit them (a committed
+    symlink pushes the absolute Mac path of the secrets file). Git has no
+    per-worktree ignore file a linked checkout honours ($GIT_DIR/info/exclude
+    is read from the shared repo only, and writing there would hide the real
+    .env in the main checkout too), so they are left out by name instead.
+    """
+    path = worktree_path(wt_id)
+    out = []
+    for rel in SEED_PATHS:
+        dest = os.path.join(path, rel)
+        if not os.path.islink(dest):
+            continue
+        tracked = _git("ls-files", "--error-unmatch", "--", rel, cwd=path, timeout=20)
+        if tracked.returncode != 0:
+            out.append(rel)
+    return out
+
+
+def _porcelain(wt_id, path):
+    """`git status --porcelain` lines, minus our own seeded symlinks.
+
+    None when git could not answer. Untracked files are listed one by one
+    (-uall), or `shared/.env` would show up as an opaque `?? shared/`."""
+    r = _git("status", "--porcelain", "-uall", cwd=path, timeout=60)
+    if r.returncode != 0:
+        return None
+    seeded = set(seeded_paths(wt_id))
+    out = []
+    for line in (r.stdout or "").splitlines():
+        if not line.strip():
+            continue
+        if line.startswith("?? ") and line[3:].strip().strip('"') in seeded:
+            continue
+        out.append(line)
+    return out
+
+
+def _worktree_add(branch, path, base, repo):
+    """`git worktree add -b`, retried once when git could not read .git/config.
+
+    Another writer (a parallel create turning on worktreeConfig, `git push -u`
+    in another checkout) replaces .git/config by rename, and a reader that
+    lands in that moment fails with "failed to read .git/config" before it
+    has created anything. One retry after a beat gets past it; anything that
+    got as far as making the folder or the branch is never retried blind."""
+    r = _git("worktree", "add", "-b", branch, path, base, cwd=repo)
+    if r.returncode != 0 and "failed to read .git/config" in ((r.stderr or "") + (r.stdout or "")):
+        time.sleep(0.3)
+        if not os.path.exists(path):
+            if _git("rev-parse", "--verify", "--quiet", "refs/heads/" + branch, cwd=repo).returncode == 0:
+                r = _git("worktree", "add", path, branch, cwd=repo)
+            else:
+                r = _git("worktree", "add", "-b", branch, path, base, cwd=repo)
+    return r
+
+
 def create(name, base, repo):
     """One isolated checkout on its own branch. Returns {id, name, branch, path}."""
     if not is_git_repo(repo):
@@ -509,20 +711,25 @@ def create(name, base, repo):
         raise WorktreeError("worktree already exists: %s" % path)
     os.makedirs(WORKTREE_ROOT, exist_ok=True)
 
-    r = _git("worktree", "add", "-b", branch, path, base, cwd=repo)
+    r = _worktree_add(branch, path, base, repo)
     if r.returncode != 0:
         raise WorktreeError("git worktree add failed: %s"
                             % (r.stderr or r.stdout).strip())
-
-    return {
+    seeded = seed(wt_id, repo)
+    excluded = exclude_seeded(path, seeded)
+    out = {
         "id": wt_id,
         "name": (name.strip() if isinstance(name, str) and name.strip() else wt_id),
         "branch": branch,
         "path": path,
         "base": base,
         "repo": repo,
-        "seeded": seed(wt_id, repo),
+        "seeded": seeded,
     }
+    if seeded and not excluded:
+        out["warning"] = ("git could not be told to ignore the seeded %s in this "
+                          "worktree; do not `git add -A` here" % ", ".join(seeded))
+    return out
 
 
 def is_dirty(wt_id):
@@ -535,11 +742,11 @@ def is_dirty(wt_id):
     path = worktree_path(wt_id)
     if not os.path.isdir(path):
         return False
-    r = _git("status", "--porcelain", cwd=path, timeout=60)
-    if r.returncode != 0:
+    lines = _porcelain(wt_id, path)
+    if lines is None:
         # Cannot tell - answer "dirty" so the guard errs towards keeping work.
         return True
-    return bool((r.stdout or "").strip())
+    return bool(lines)
 
 
 def owner_repo(wt_id):
@@ -618,9 +825,9 @@ def status(wt_id, base=None):
         return out
     repo = owner_repo(wt_id)
     out["base"] = base or (default_branch(repo) if repo else "")
-    r = _git("status", "--porcelain", cwd=path, timeout=60)
-    if r.returncode == 0:
-        out["dirty"] = len([l for l in (r.stdout or "").splitlines() if l.strip()])
+    lines = _porcelain(wt_id, path)
+    if lines is not None:
+        out["dirty"] = len(lines)
     if out["base"]:
         # Commits this branch has that the base does not. Counted against the
         # LOCAL base, so it still answers when the box is offline.
@@ -708,16 +915,28 @@ def finish(wt_id, message=None, open_pr=True):
               "warning": ""}
 
     if st["dirty"]:
-        _git("add", "-A", cwd=path, timeout=120)
+        # Everything except the seeded symlinks, which are ours and not work.
+        spec = ["."] + [":(exclude)%s" % rel for rel in seeded_paths(wt_id)]
+        _git("add", "-A", "--", *spec, cwd=path, timeout=120)
         msg = (message or "").strip() or "wip: %s" % wt_id
         c = _git("commit", "-m", msg, cwd=path, timeout=120)
         if c.returncode != 0:
             raise WorktreeError("commit failed: %s" % (c.stderr or c.stdout).strip())
         result["committed"] = st["dirty"]
+        h = _git("rev-parse", "--short", "HEAD", cwd=path, timeout=20)
+        result["commit"] = (h.stdout or "").strip() if h.returncode == 0 else ""
 
     p = _git("push", "-u", "origin", branch, cwd=path, timeout=600)
     if p.returncode != 0:
-        raise WorktreeError("push failed: %s" % (p.stderr or p.stdout).strip())
+        err = (p.stderr or p.stdout).strip()
+        if not result["committed"]:
+            raise WorktreeError("push failed: %s" % err)
+        # The commit is real and on this machine. Saying only "push failed"
+        # would read as "nothing happened", so both halves are reported.
+        result["push_error"] = err
+        result["warning"] = ("committed %s, but the push failed: %s"
+                             % (result.get("commit") or "the changes", err))
+        return result
     result["pushed"] = True
 
     if not open_pr:
@@ -744,7 +963,11 @@ def stale_branches(repo):
     if not is_git_repo(repo):
         return []
     home = default_branch(repo)
-    live = {branch_name(w["id"]) for w in list_worktrees(repo)}
+    # Every branch any checkout of this repo is on: the main checkout, our
+    # worktrees, worktrees made by hand anywhere else, and ones whose folder
+    # is gone but git still holds (it would refuse to delete those anyway).
+    live = checked_out_branches(repo)
+    live |= {branch_name(w["id"]) for w in list_worktrees(repo)}
     r = _git("for-each-ref", "--format=%(refname:short)", "refs/heads/" + BRANCH_PREFIX,
              cwd=repo, timeout=30)
     if r.returncode != 0:
@@ -761,6 +984,47 @@ def stale_branches(repo):
         if ahead == 0:
             out.append({"name": name, "ahead": 0})
     return out
+
+
+def checked_out_branches(repo):
+    """Short names of the branches every worktree of `repo` has checked out."""
+    r = _git("worktree", "list", "--porcelain", cwd=repo, timeout=30)
+    out = set()
+    if r.returncode != 0:
+        return out
+    for line in (r.stdout or "").splitlines():
+        if line.startswith("branch refs/heads/"):
+            out.add(line[len("branch refs/heads/"):].strip())
+    return out
+
+
+def admin_owner(path, candidates):
+    """The repo among `candidates` that still registers a worktree at `path`.
+
+    Used when the folder is gone, so the checkout can no longer name its own
+    owner: each repo's .git/worktrees/<name>/gitdir names the checkout it
+    belongs to, and that is matched instead."""
+    want = os.path.join(os.path.realpath(os.path.dirname(path)),
+                        os.path.basename(path), ".git")
+    want_raw = os.path.join(path, ".git")
+    for repo in candidates or []:
+        common = _common_dir(repo) if repo and os.path.isdir(repo) else None
+        if not common:
+            continue
+        admin = os.path.join(common, "worktrees")
+        try:
+            names = os.listdir(admin)
+        except OSError:
+            continue
+        for n in names:
+            try:
+                with open(os.path.join(admin, n, "gitdir")) as fh:
+                    gd = fh.read().strip()
+            except OSError:
+                continue
+            if gd in (want, want_raw):
+                return repo
+    return None
 
 
 def delete_branches(repo, names):
@@ -788,7 +1052,7 @@ def exists(wt_id):
         return False
 
 
-def dispose(wt_id, repo=None, keep_branch=True, force=False):
+def dispose(wt_id, repo=None, keep_branch=True, force=False, candidates=None):
     """Remove a worktree. Never touches your folder or the branch it is on.
 
     force is what the second confirm asks for. The default refusal is the point:
@@ -804,6 +1068,12 @@ def dispose(wt_id, repo=None, keep_branch=True, force=False):
     # remember: `git worktree remove` only works from the repo it is registered
     # to, and handing it the wrong one silently leaves the worktree registered.
     repo = owner_repo(wt_id) or repo
+    if not repo and not os.path.isdir(path):
+        # The folder was deleted by hand, so it cannot say who owns it. Find the
+        # repo that still registers it, or its metadata and branch stay behind
+        # for good: "prunable" in `git worktree list`, and a branch git refuses
+        # to delete because it is "checked out" in a worktree that is gone.
+        repo = admin_owner(path, candidates)
 
     if repo and os.path.realpath(path) == os.path.realpath(repo):
         raise WorktreeError("refusing to dispose of the folder itself")

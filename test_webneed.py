@@ -19,9 +19,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-import terminal_manager as tm
+import testenv  # noqa: E402
+SOCKET = testenv.isolate("webneed")   # carries "mlsterm" for the hook, never the live one
 
-SOCKET = "mlsterm-webneed-test"
+import terminal_manager as tm  # noqa: E402
 SESSION = "web-needtest"
 HOOK = os.path.join(HERE, "hooks", "webterm-state.sh")
 

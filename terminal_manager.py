@@ -65,7 +65,35 @@ import terminal_worktree
 # you are actually working in - a test that shares the socket shares the size
 # heartbeat with them, and the server sizes a session to its smallest viewer.
 TMUX_SOCKET = os.environ.get("MTS_TMUX_SOCKET") or "mlsterm"
+LIVE_SOCKET = "mlsterm"       # the server holding the user's real sessions
 SESSION_PREFIX = "web-"
+
+
+def _is_test_run():
+    try:
+        from setup import is_test_run
+    except ImportError:
+        return False
+    return is_test_run()
+
+
+# Fixed for the life of the process: argv and MTS_TEST do not change under it.
+_TEST_RUN = _is_test_run()
+
+
+def _on_live_socket_in_test():
+    """True when a test is pointed at the user's live tmux server.
+
+    Checked at import and again on every tmux call (a test can reassign
+    TMUX_SOCKET after import), so a test that forgot to isolate itself fails
+    instead of creating, typing into and killing the user's real sessions.
+    """
+    return _TEST_RUN and TMUX_SOCKET == LIVE_SOCKET
+
+
+if _on_live_socket_in_test():
+    raise RuntimeError("refusing to run a test on the live tmux socket -L %s: "
+                       "set MTS_TMUX_SOCKET (see testenv.py)" % LIVE_SOCKET)
 TMUX_HISTORY = "50000"        # lines of scrollback tmux keeps per session
 
 # ── View storage (disposable; tmux is the source of truth) ──
@@ -129,6 +157,9 @@ def _tmux(*args, timeout=10):
     result whose stderr matches no _GONE_MARKER, so callers can tell "tmux says
     no" apart from "tmux did not answer".
     """
+    if _on_live_socket_in_test():
+        return subprocess.CompletedProcess(
+            args, 1, "", "refused: a test may not use the live tmux socket")
     try:
         return subprocess.run(
             [TMUX_BIN, "-L", TMUX_SOCKET, *args],
@@ -175,6 +206,25 @@ def _ensure_server_options():
         return
     if _tmux("set-option", "-g", "mouse", "on").returncode == 0:
         _server_options_done.set()
+
+
+_SHELLS = ("zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh")
+
+
+def login_shell():
+    """The user's own login shell, as argv: `$SHELL -l`, else `/bin/bash -l`.
+
+    A plain session used to start `/bin/bash --login` whatever the user ran,
+    so on a Mac (zsh since Catalina) every new shell opened with Apple's
+    "the default interactive shell is now zsh" banner, and none of the user's
+    zsh setup. MTS_SHELL overrides it (tests that need one exact shell).
+    Only an absolute path to an executable shell this list knows is used.
+    """
+    for cand in (os.environ.get("MTS_SHELL"), os.environ.get("SHELL")):
+        if (cand and os.path.isabs(cand) and os.access(cand, os.X_OK)
+                and os.path.basename(cand) in _SHELLS):
+            return [cand, "-l"]
+    return ["/bin/bash", "-l"]
 
 
 def _sname(sid):
@@ -294,6 +344,7 @@ class TerminalView:
         self.fd_lock = threading.RLock()   # guards master_fd against the close/read race
         self.scrollback = bytearray()
         self.scrollback_lock = threading.Lock()
+        self.modes = _ModeTracker()   # what the client has set; see replay_bytes
         self.subscribers = []
         self.subscribers_lock = threading.Lock()
         self._reader_thread = None
@@ -358,6 +409,8 @@ class TerminalView:
 
 def _open_view(sid, cols=80, rows=24):
     """Attach a PTY-backed tmux client to an existing session."""
+    if _on_live_socket_in_test():
+        raise RuntimeError("refused: a test may not attach to the live tmux socket")
     _ensure_server_options()
     view = TerminalView(sid)
 
@@ -489,6 +542,10 @@ _SPINE_SHELLS = {"bash", "zsh", "sh", "fish", "dash", "ksh",
 # not its main loop (the shells it runs commands in), and it says "esc to
 # interrupt" on its own while it is genuinely busy - which is caught above.
 _AMBIGUOUS_RUNTIME = {"claude", "codex", "node"}
+# The agents themselves. Codex ships as an npm shim, so an idle one is
+# `bash -> node -> codex`: a node with exactly one child, and that child IS the
+# agent (see _subtree_has_work).
+_AGENT_RUNTIME = {"claude", "codex"}
 
 # Claude Code renames its own process to its version, so on macOS tmux reports
 # the pane's foreground command as e.g. "2.1.199" instead of "claude". A bare
@@ -503,13 +560,188 @@ def _looks_like_version(cmd):
     return bool(cmd and _VERSION_RE.match(cmd.strip()))
 
 
-def _agent_foreground(cmd):
+# A foreground `node` is ambiguous: it is how some Claude installs show up
+# (`node .../@anthropic-ai/claude-code/cli.js`) and how Codex's npm shim runs, but
+# it is ALSO `npm run build`, `node build.mjs`, vite, a dev server, an
+# orchestrator driving several Claude workers. Only the first kind may have its
+# children (MCP servers, background shells) waved through as "not work"; anything
+# else under node is exactly the work the dot must show. So a node is only the
+# agent when its SCRIPT is Claude's or Codex's own entry point. Codex's shim
+# additionally has exactly one child, the native `codex`. Everything else falls
+# through to the normal subtree check.
+#
+# The script is the first argument that is not one of node's own options
+# (`node --max-old-space-size=8192 .../claude-code/cli.js` is still Claude). A
+# flag is never the script, whatever it is called, and neither is the value of
+# an option known to take one (`node -r /x/claude build.mjs` runs build.mjs).
+# Once options were skipped the script must be a path (contain a "/"), so an
+# option we do not know that takes a bare value (`node --label codex build.mjs`)
+# cannot pass its value off as Codex. `-e`/`-p`/`-i` run no script at all.
+_CLAUDE_SCRIPT_RE = re.compile(r"(?:^|/)(?:claude|claude-code/cli\.(?:js|mjs|cjs))$")
+_CODEX_SCRIPT_RE = re.compile(r"(?:^|/)(?:codex|codex/bin/codex\.(?:js|mjs|cjs))$")
+_NODE_VALUE_OPTS = {
+    "-r", "--require", "--import", "--loader", "--experimental-loader",
+    "-C", "--conditions", "--title", "--env-file", "--input-type",
+    "--inspect-port", "--debug-port", "--redirect-warnings", "--openssl-config",
+    "--icu-data-dir", "--diagnostic-dir", "--report-dir", "--report-directory",
+    "--report-filename", "--secure-heap", "--secure-heap-min", "--stack-size",
+    "--max-old-space-size", "--max-semi-space-size", "--cpu-prof-dir",
+    "--heap-prof-dir", "--heapsnapshot-signal", "--watch-path", "--experimental-config-file",
+}
+_NODE_NO_SCRIPT = {"-e", "--eval", "-p", "--print", "-i", "--interactive", "-c", "--check"}
+
+
+def _node_script(argv):
+    """The script a node command line runs, or "" when it runs none we can name."""
+    args = list(argv[1:])
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            k += 1
+            break
+        if a == "-" or not a.startswith("-"):
+            break
+        name = a.split("=", 1)[0]
+        if name in _NODE_NO_SCRIPT:
+            return ""
+        k += 2 if ("=" not in a and name in _NODE_VALUE_OPTS) else 1
+    script = args[k] if k < len(args) else ""
+    if script == "-" or (k > 0 and "/" not in script):
+        return ""
+    return script
+
+
+def _procargs2(pid):
+    """argv from macOS's KERN_PROCARGS2 sysctl, or None.
+
+    `ps -o args=` joins argv with spaces, so a script under
+    "~/Library/Application Support/..." came back cut in two. The kernel keeps
+    the real argv: an int argc, the exec path, NUL padding, then argc
+    NUL-terminated strings. Only our own user's processes can be read, which
+    is every process in our panes."""
+    import sys
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import struct
+        libc = ctypes.CDLL(None, use_errno=True)
+        argmax = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(argmax))
+        if libc.sysctl((ctypes.c_int * 2)(1, 8), 2, ctypes.byref(argmax),     # CTL_KERN, KERN_ARGMAX
+                       ctypes.byref(size), None, 0) != 0 or argmax.value <= 0:
+            return None
+        buf = ctypes.create_string_buffer(argmax.value)
+        size = ctypes.c_size_t(argmax.value)
+        if libc.sysctl((ctypes.c_int * 3)(1, 49, int(pid)), 3, buf,          # KERN_PROCARGS2
+                       ctypes.byref(size), None, 0) != 0:
+            return None
+        raw = buf.raw[:size.value]
+        if len(raw) < 4:
+            return None
+        argc = struct.unpack("i", raw[:4])[0]
+        k = raw.index(b"\0", 4)                  # end of the exec path
+        while k < len(raw) and raw[k:k + 1] == b"\0":
+            k += 1
+        out = []
+        while len(out) < argc and k < len(raw):
+            e = raw.index(b"\0", k) if b"\0" in raw[k:] else len(raw)
+            out.append(raw[k:e].decode("utf-8", "replace"))
+            k = e + 1
+        return out if len(out) == argc and argc > 0 else None
+    except (OSError, ValueError, TypeError, AttributeError, ImportError):
+        return None
+
+
+def _rejoin_paths(tokens):
+    """`ps -o args=` split on spaces, with paths that contain spaces put back.
+
+    The last resort when neither /proc nor the sysctl can be read: a token
+    starting with "/" is joined with the ones after it for as long as the
+    longer string is a path that exists, so ".../Application" + "Support/x/cli.js"
+    becomes one argument again."""
+    out, k = [], 0
+    while k < len(tokens):
+        cur, used = tokens[k], k + 1
+        if cur.startswith("/"):
+            for m in range(k + 1, len(tokens)):
+                cand = " ".join(tokens[k:m + 1])
+                if os.path.exists(cand):
+                    cur, used = cand, m + 1
+                elif not os.path.exists(os.path.dirname(cand) or "/"):
+                    break
+        out.append(cur)
+        k = used
+    return out
+
+
+def _proc_argv(pid):
+    """A process's argv as a list, or [] (only ever asked for node panes).
+
+    Linux (the box) reads /proc/<pid>/cmdline and macOS the KERN_PROCARGS2
+    sysctl, both of which keep an argument with spaces in it whole. Only if
+    both fail is `ps -o args=` used, split on spaces with existing paths
+    joined back up (_rejoin_paths)."""
+    try:
+        with open("/proc/%s/cmdline" % pid, "rb") as f:
+            raw = f.read()
+        if raw:
+            return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+    except OSError:
+        pass
+    argv = _procargs2(pid)
+    if argv:
+        return argv
+    try:
+        out = subprocess.run(["ps", "-o", "args=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (subprocess.SubprocessError, OSError):
+        return []
+    return _rejoin_paths(out.split())
+
+
+def _node_hosts_agent(pane_pid, kids):
+    """Is the pane's foreground node process Claude or Codex itself?"""
+    if not pane_pid or not kids:
+        return False
+    stack = list(kids.get(str(pane_pid), []))
+    seen = set()
+    while stack:
+        pid, comm = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        c = (comm or "").lower()
+        if c in _SPINE_SHELLS:
+            stack.extend(kids.get(pid, []))
+            continue
+        if c != "node":
+            continue
+        script = _node_script(_proc_argv(pid))
+        if _CLAUDE_SCRIPT_RE.search(script):
+            return True
+        children = kids.get(pid) or []
+        if (len(children) == 1 and (children[0][1] or "").lower() == "codex"
+                and _CODEX_SCRIPT_RE.search(script)):
+            return True                    # the codex shim: node codex.js -> codex
+    return False
+
+
+def _agent_foreground(cmd, pane_pid="", kids=None):
     """True when the pane's foreground process is the agent itself.
 
-    Covers the shapes they report as: `claude`, `codex`, `node`, and a bare
-    version string like "2.1.251" (tmux reads Claude's renamed process that way).
+    `claude`, `codex` and a bare version string (Claude renames its process to
+    e.g. "2.1.251") are the agent outright. A `node` is the agent only when
+    _node_hosts_agent can show it is; otherwise it is a build or a server, and
+    whatever runs under it is real work.
     """
-    return (cmd or "").lower() in _AMBIGUOUS_RUNTIME or _looks_like_version(cmd)
+    c = (cmd or "").lower()
+    if c in _AGENT_RUNTIME or _looks_like_version(cmd):
+        return True
+    if c == "node":
+        return _node_hosts_agent(pane_pid, kids)
+    return False
 
 
 # How much of the bottom of a pane counts as "what this session is doing or
@@ -524,12 +756,17 @@ def _agent_foreground(cmd):
 # ONLY signal. Scanning the whole screen meant any transcript containing "(y/n)"
 # - documentation, a code block, an old answered prompt - painted the session
 # red until something scrolled it away.
-_PROMPT_TAIL_LINES = 20
+#
+# Counted in non-blank rows, the same 25 on the Mac and the box. Prompt wording
+# is no longer read from this tail but from _prompt_region (the dialog itself);
+# _pane_tail stays as a helper for "the last drawn rows".
+_PROMPT_TAIL_LINES = 25
 
 
 def _pane_tail(low):
-    """The live region of a captured pane: its last few non-blank-padded lines."""
-    return "\n".join(low.splitlines()[-_PROMPT_TAIL_LINES:])
+    """The live region of a captured pane: its last few rows above the blank
+    padding (see _unpadded_lines)."""
+    return "\n".join([ln for ln in _unpadded_lines(low) if ln.strip()][-_PROMPT_TAIL_LINES:])
 
 
 # A pick-one box: the selector caret sitting on a numbered option. Every dialog
@@ -560,8 +797,198 @@ _YN_RE = re.compile(r"(?<![\w/])y/n(?![\w/])")
 # `attention`, auto mode then approves the call itself, and no hook fires again
 # until PostToolUse - so a long approved command (a 5-minute prod promote) sat
 # red asking for an approval nobody needed to give. The finished form "✻ Worked
-# for 2m 3s" has no ellipsis, so an idle pane does not match.
-_SPINNER_RE = re.compile(r"^\s*[\u00b7\u2722\u2733\u2736\u273b\u273d*]\s+[^\s\u2026]+\u2026\s+\(", re.M)
+# for 2m 3s" has no ellipsis, so an idle pane does not match. It is only read in
+# the live rows (see _live_region): the same shape in the transcript is prose.
+
+
+# ── Claude's live rows: what the agent is doing NOW, never what it once said ──
+#
+# Claude Code draws the same frame at the bottom of every session:
+#
+#     <transcript>
+#     ✻ Precipitating… (59s · ↓ 334 tokens)        <- the status row (live)
+#       ⎿  ☐ a todo item                            (its sub-rows, indented)
+#                          ✔ Update installed         (a right-aligned notice)
+#     ──────────────────────────────────────────    <- the input box
+#     ❯ what you are typing
+#     ──────────────────────────────────────────
+#       Opus | repo:main | 25%                      <- the footer (live)
+#       ⏵⏵ auto mode on · esc to interrupt · ↓ to manage
+#
+#       ⏺ main                                      <- the agent rail
+#       ◯ general-purpose  Running tests  17m · ↓ 235k tokens
+#
+# "esc to interrupt" and the spinner only mean "working" when they are IN that
+# frame: the status row straight above the input box, or the footer straight
+# below it. Anywhere higher up they are transcript - Claude explaining this very
+# code, a reply with a "* Loading… (see below)" bullet - and matching them there
+# pinned quiet sessions yellow.
+#
+# The frame also says whether the prompt is back: Claude hides its input box
+# while a permission box, a plan approval or a question is open, so an input box
+# on screen means nothing is being asked, whatever a left-over stamp says.
+#
+# Because of that the frame must be the REAL one, anchored where Claude draws
+# it: both rules and the ❯ in column 0, and below the closing rule nothing in
+# column 0 at all (only the indented footer and agent rail, then padding). A
+# copy of the frame printed in the transcript (a diagram in a reply, a
+# capture-pane result) is indented, or has transcript or a dialog below it,
+# and never counts. Even so, a box asking something always outranks whatever
+# the frame says (classify_session checks it first).
+#
+# A pane that has no such frame (Codex, an older Claude, a plain shell) is read
+# from its last few non-blank rows, with the stricter shapes below: a spinner
+# needs its timer, and "esc to interrupt" must sit in a status row's brackets or
+# between its separators, not in a sentence.
+# A rule may carry the session's name ("──── my-session ──") when it was renamed.
+_RULE_RE = re.compile(r"^[\u256d\u2570]?[\u2500\u2501]{4,}(?: [^\n]{1,80}? [\u2500\u2501]{2,})?[\u256e\u256f]?\s*$")
+_INPUT_RE = re.compile(r"^(?:\u276f|\u2502\s*>)(?:\s|$)")
+_NUMBERED_RE = re.compile(r"^(?:\u2502\s*)?[\u276f\u203a>]\s*\d+[.)]\s")
+# Glyph, a status verb (one or more words) ending in an ellipsis, then a
+# bracket that opens with the timer ("(59s", "(4m 57s", "(1h 2m") or carries
+# one of the status words. "(see the note)" and "(step 2)" are prose.
+_LIVE_SPINNER_RE = re.compile(
+    r"^\s*[\u00b7\u2722\u2733\u2736\u273b\u273d*]\s+\S[^\n\u2026]{0,60}\u2026\s+"
+    r"\((?:\d+[hms]\b|[^)\n]*(?:esc to interrupt|tokens|thinking))", re.I)
+_ESC_ROW_RE = re.compile(r"[(\u00b7\u2022][^()\n]*?\besc to interrupt\b\s*(?:[)\u00b7\u2022]|$)", re.I)
+# What Claude prints where the turn was when you pressed Esc.
+_INTERRUPTED_RE = re.compile(r"^\s*\u23bf\s*interrupted\b", re.I)
+_LIVE_FALLBACK_ROWS = 6        # bottom non-blank rows read when there is no frame
+# Without Claude's frame, an "esc to interrupt" row must also LOOK like a status
+# row: it starts with a status glyph (Codex's "• Working (12s • esc to
+# interrupt)", a spinner star, a braille spinner, an older Claude's "⏵⏵" footer).
+# `grep -n "· esc to interrupt" file` in a plain shell prints the same words
+# behind "file:line:", and a quoted footer behind "#": neither is a status row.
+# On top of this a frameless spinner only counts while the foreground process
+# IS an agent (classify_session): a shell has no live status row at all.
+_FRAMELESS_ROW_RE = re.compile(
+    r"^\s*(?:[\u2022\u25e6\u00b7\u2722\u2733\u2736\u273b\u273d*\u23f5]|[\u2800-\u28ff])")
+_INPUT_BOX_ROWS = 16           # the tallest input box (multi-line typing) we look through
+
+
+def _unpadded_lines(text):
+    """The pane's rows without the blank padding below the last drawn row.
+
+    `capture-pane -p` returns every row of the pane. After /clear, or in a fresh
+    session, Claude's frame sits at the TOP of a tall pane and the rest is blank,
+    so "the last 20 rows" was 20 empty rows and a permission box or a spinner
+    above them was never seen."""
+    lines = (text or "").splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
+# The agent rail, when it has the focus, draws its caret in column 0 under the
+# input box ("❯ ⏺ main", "❯ ◯ general-purpose ..."). That row is chrome too.
+_RAIL_CARET_RE = re.compile(r"^\u276f\s+[\u23fa\u25ef\u25cf\u25cb]")
+_OPTION_RE = re.compile(r"^\s*\d+[.)]\s")
+
+
+def _input_box(lines):
+    """(top, bottom) row indexes of Claude's real input box, or None.
+
+    From the last drawn row up, every row must be blank, indented (footer,
+    agent rail) or the rail's own caret, until the closing rule in column 0;
+    above it, within the box, the opening rule in column 0 with the ❯ input line
+    straight under it.
+
+    What you type is never read as a dialog: a numbered list typed into the box
+    ("❯ 1. first", "  2. second", shift-Enter between items) is still the input
+    box. A pick-one list that happens to start right under a rule is told apart
+    by what is BELOW its closing rule: Claude's question box puts its last
+    option there ("  5. Chat about this"), and the input box puts its footer
+    (statusline, mode row, agent rail), never a numbered option."""
+    j = len(lines) - 1
+    while j >= 0 and (not lines[j].strip() or lines[j][:1].isspace()
+                      or _RAIL_CARET_RE.match(lines[j])):
+        j -= 1
+    if j < 2 or not _RULE_RE.match(lines[j]):
+        return None
+    for i in range(j - 1, max(-1, j - _INPUT_BOX_ROWS), -1):
+        if _RULE_RE.match(lines[i]):
+            if i + 1 >= j or not _INPUT_RE.match(lines[i + 1]):
+                return None
+            below = next((ln for ln in lines[j + 1:] if ln.strip()), "")
+            if _OPTION_RE.match(below) or _NUMBERED_RE.match(below.lstrip()):
+                return None
+            return i, j
+    return None
+
+
+# Where a waiting pane's question is. Prompt wording ("do you want to", "y/n",
+# "❯ 1.") is everywhere in ordinary chat - "What do you want to do?" - so it is
+# only ever matched in the dialog itself, never in a flat run of transcript:
+#
+#   - Claude's real input box on screen: no region at all. Claude hides that
+#     box while any permission, plan or question is open, so its presence
+#     proves nothing is being asked.
+#   - otherwise, from the dialog's opening rule or box border (column 0) down to
+#     the last drawn row. The dialog starts below the last transcript entry
+#     ("⏺ ..." in column 0, "● ..." in some Claude versions), at the topmost
+#     rule or border after it.
+#   - a pane with no such rule (a shell, an installer, Codex): its last
+#     _PROMPT_FALLBACK_ROWS non-blank rows, so a y/n at the bottom stays red.
+_PROMPT_FALLBACK_ROWS = 8
+_BORDER_RE = re.compile(r"^[\u256d\u250c]")
+
+
+def _prompt_region(raw):
+    """The rows a prompt may be read from, as one string ("" when none)."""
+    lines = _unpadded_lines(raw)
+    if _input_box(lines) is not None:
+        return ""
+    start = None
+    for k in range(len(lines) - 1, -1, -1):
+        ln = lines[k]
+        if ln.startswith(("\u23fa", "\u25cf")):     # ⏺ / ● : a transcript entry
+            break
+        if _RULE_RE.match(ln) or _BORDER_RE.match(ln):
+            start = k
+    if start is None:
+        rows = [ln for ln in lines if ln.strip()][-_PROMPT_FALLBACK_ROWS:]
+    else:
+        rows = [ln for ln in lines[start:] if ln.strip()]
+    return "\n".join(rows)
+
+
+def _live_region(raw):
+    """What the bottom frame of a pane says, as a dict:
+
+    input_ready  Claude's real input box is on screen, so no box is asking anything
+    working      a live spinner or "esc to interrupt" in the status row/footer
+    interrupted  the turn above the input box ends in "⎿ Interrupted"
+    """
+    lines = _unpadded_lines(raw)
+    box = _input_box(lines)
+    if box is None:
+        rows = [ln for ln in lines if ln.strip()][-_LIVE_FALLBACK_ROWS:]
+        return {"input_ready": False,
+                "working": any(_LIVE_SPINNER_RE.match(ln)
+                               or (_FRAMELESS_ROW_RE.match(ln) and _ESC_ROW_RE.search(ln))
+                               for ln in rows),
+                "interrupted": any(_INTERRUPTED_RE.match(ln) for ln in rows)}
+    top, bottom = box
+    footer = []
+    for ln in lines[bottom + 1:]:
+        if not ln.strip():
+            break
+        footer.append(ln)
+    # Up from the input box: skip blank rows and right-aligned notices, collect
+    # indented sub-rows, stop at the first row that starts in column 0 - the
+    # status row while a turn runs, the last transcript entry when it does not.
+    block, head = [], ""
+    for ln in reversed(lines[max(0, top - 14):top]):
+        if not ln.strip() or len(ln) - len(ln.lstrip()) >= 20:
+            continue
+        block.append(ln)
+        if not ln[:1].isspace():
+            head = ln
+            break
+    working = bool(head and _LIVE_SPINNER_RE.match(head)) or any(
+        "esc to interrupt" in ln.lower() for ln in footer)
+    return {"input_ready": True, "working": working,
+            "interrupted": any(_INTERRUPTED_RE.match(ln) for ln in block)}
 
 
 # ── Why a waiting pane is waiting (inference, not fact) ─────────────────────
@@ -683,7 +1110,8 @@ def session_need(sid, webneed="", activity="", state="", webstate=""):
         return {"kind": "done", "headline": headline, "ts": ts, "source": "hook"}
 
     ws, ws_ts = _parse_webstate((webstate or "").strip().lower())
-    if ws == "working" and ws_ts and time.time() - ws_ts >= _WEBSTATE_WORKING_TTL:
+    if (ws == "working" and ws_ts
+            and _WEBSTATE_WORKING_TTL <= time.time() - ws_ts < _WEBSTATE_WORKING_TTL + _STUCK_TTL):
         return {"kind": "stuck", "headline": "stopped mid-turn",
                 "ts": ws_ts, "source": "hook"}
     return None
@@ -778,8 +1206,16 @@ def _subtree_has_work(pane_pid, kids):
         seen.add(pid)
         c = (comm or "").lower()
         if c in _AMBIGUOUS_RUNTIME:
-            # Idle Claude/node is a childless leaf; children => real work.
-            if kids.get(pid):
+            # Idle Claude/node is a childless leaf; children => real work. The
+            # exception is a runtime whose only children are the agent it is
+            # there to run (the codex shim): step through to the agent and judge
+            # THAT by the same rule.
+            children = kids.get(pid) or []
+            if children and all((cm or "").lower() in _AGENT_RUNTIME
+                                for _, cm in children):
+                stack.extend(children)
+                continue
+            if children:
                 return True
             continue
         if c in _SPINE_SHELLS:
@@ -798,6 +1234,16 @@ def _subtree_has_work(pane_pid, kids):
 # or crashed before its Stop hook could reset it to idle. Ageing it out stops
 # such sessions being stranded yellow forever.
 _WEBSTATE_WORKING_TTL = 90.0
+
+# An `attention` stamp is only consulted for a pane where Claude's input box is
+# not on screen (see classify_session). This is the floor under that: a pane we
+# cannot read that way still stops being red half an hour after the question was
+# asked. The idle Notification in the hook normally clears it long before.
+_WEBSTATE_ATTENTION_TTL = 1800.0
+
+# How long "stopped mid-turn" stays on the strip. Like `done` it is news, not a
+# demand: nothing is waiting on it, and a dead turn from last month is noise.
+_STUCK_TTL = 1800.0
 
 
 def _parse_webstate(raw):
@@ -837,7 +1283,8 @@ _pane_cache_lock = threading.Lock()
 
 
 def _pane_signals(sid, activity):
-    """(esc_to_interrupt, prompt_waiting, kind, headline), re-reading the pane
+    """(interrupt, prompt_waiting, kind, headline, spinner, input_ready,
+    interrupted), re-reading the pane
     only when tmux says the session has produced output since we last looked.
     Returns None when tmux says the session is gone.
 
@@ -857,10 +1304,14 @@ def _pane_signals(sid, activity):
         return None if _tmux_says_gone(r) else (False, False, "", "")
     raw = r.stdout or ""
     low = raw.lower()
-    tail = _pane_tail(low)
-    raw_tail = _pane_tail(raw)
+    # Prompt wording is only read in the dialog itself (see _prompt_region), and
+    # not at all while Claude's real input box is on screen.
+    raw_tail = _prompt_region(raw)
+    tail = raw_tail.lower()
+    live = _live_region(raw)
     signals = (
-        "esc to interrupt" in tail,
+        # Claude's own frame says it is working (its real input box is on screen).
+        live["input_ready"] and live["working"],
         ("do you want to" in tail
          or "would you like to proceed" in tail            # a plan awaiting your go-ahead
          # Each agent's permission box names itself, so both are spelled out
@@ -877,7 +1328,10 @@ def _pane_signals(sid, activity):
          or "press enter to confirm" in tail),
     )
     signals = signals + (_pane_reason(raw_tail, tail) if signals[1] else ("", ""))
-    signals = signals + (bool(_SPINNER_RE.search(raw_tail)),)
+    # A spinner or "esc to interrupt" row in a pane without Claude's frame
+    # (Codex, an older Claude). Both rank below a box on screen.
+    signals = signals + (not live["input_ready"] and live["working"],
+                         live["input_ready"], live["interrupted"])
     if key:
         with _pane_cache_lock:
             _pane_cache[sid] = (key, signals, time.time())
@@ -906,16 +1360,31 @@ def classify_session(sid, loop_raw="", cmd="", pane_pid="", proc_kids=None,
     if signals is None:
         return "offline"
     interrupt, prompt_waiting = signals[0], signals[1]
+    # A spinner or status row without Claude's frame is only the live status of
+    # an agent while an agent is the foreground process; in a plain shell the
+    # same words are output (`grep "esc to interrupt" file`), never a status.
+    spinner = (len(signals) > 4 and signals[4]
+               and _agent_foreground(cmd, pane_pid, proc_kids))
+    input_ready = len(signals) > 5 and signals[5]
+    interrupted = len(signals) > 6 and signals[6]
     ws, ws_ts = _parse_webstate((webstate or "").strip().lower())
-    if interrupt:
+    # A box asking something in the live region always wins: a permission, a
+    # plan approval, a question, a y/n. Nothing the frame says may paint over
+    # it, because the one thing the dot exists to say is THIS ONE WANTS YOU.
+    if prompt_waiting:
+        return "attention"
+    # Claude's live rows say a turn is running. Outranks the hook's `attention`:
+    # the stamp can be left over from a permission auto mode already granted.
+    if interrupt or spinner:
         return "working"
-    # A spinner outranks the hook's `attention` but not a box on screen: the
-    # stamp can be left over from a permission auto mode already granted.
-    if len(signals) > 4 and signals[4] and not prompt_waiting:
-        return "working"
-    # Needs you: a permission / y-n prompt in the live region, OR the hook caught
-    # a Notification / PermissionRequest (more reliable than scraping pane text).
-    if ws == "attention" or prompt_waiting:
+    # The hook caught a Notification / PermissionRequest. The stamp is only
+    # believed while the prompt has NOT come back: Esc or "No" on a permission
+    # box fires no hook at all (no Stop, no PostToolUse), so the stamp outlives
+    # the box, and a quiet session sat red until its next prompt. Claude hides
+    # its input box while a box is open, so the real input box on screen is the
+    # answer; a pane we cannot read that way gets _WEBSTATE_ATTENTION_TTL.
+    if (ws == "attention" and not input_ready
+            and time.time() - ws_ts < _WEBSTATE_ATTENTION_TTL):
         return "attention"
     # Background agents deliberately do NOT force yellow. The dot tracks the MAIN
     # conversation loop - "does this session need YOU?" - not whether every side
@@ -950,12 +1419,16 @@ def classify_session(sid, loop_raw="", cmd="", pane_pid="", proc_kids=None,
     # interrupt" and by its own fresh `working` stamp; that is the main loop,
     # which is what the dot answers for. The background shell is still visible
     # in the pane; the dot just stops lying about whose turn it is.
-    if not _agent_foreground(cmd) and _subtree_has_work(pane_pid, proc_kids):
+    if (not _agent_foreground(cmd, pane_pid, proc_kids)
+            and _subtree_has_work(pane_pid, proc_kids)):
         return "working"
     # The hook stamped working (PreToolUse / prompt) - trust it only while Claude
     # is still the foreground process, so a dead session that never fired Stop
-    # cannot stay stranded yellow.
+    # cannot stay stranded yellow, and not once the turn on screen ends in
+    # "⎿ Interrupted": Esc fires no Stop either, and the stamp would otherwise
+    # hold the dot yellow for its whole _WEBSTATE_WORKING_TTL.
     if (ws == "working" and (cmd.lower() in ("claude", "node") or _looks_like_version(cmd))
+            and not interrupted
             and time.time() - ws_ts < _WEBSTATE_WORKING_TTL):
         return "working"
     # An armed loop is between iterations, not finished. The pane is quiet, so
@@ -1223,6 +1696,13 @@ def _selected_option(screen):
     return None
 
 
+def _fg_not_shell(sid):
+    """Has the pane's shell handed over to something (the agent it started)?"""
+    r = _tmux("display-message", "-p", "-t", _sname(sid), "#{pane_current_command}")
+    cmd = (r.stdout or "").strip().lower() if r.returncode == 0 else ""
+    return bool(cmd) and cmd not in _SPINE_SHELLS
+
+
 def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
     """Get the agent past its opening prompt and, optionally, hand it the brief.
 
@@ -1247,6 +1727,7 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
         deadline = time.time() + window
         trusted = False
         downs = 0
+        ready_seen = 0
         while time.time() < deadline:
             time.sleep(0.7)
             r = _tmux("capture-pane", "-p", "-t", _sname(sid))
@@ -1272,6 +1753,18 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
             if not brief:
                 if trusted:
                     return          # nothing else to do
+                # The agent is up at its own prompt with no trust question
+                # (a folder it already trusts): nothing to answer, so stop
+                # reading the pane now instead of for the whole window. Twice
+                # in a row, and only once the shell has handed over, so a
+                # shell prompt drawn with a caret is never taken for it.
+                if (_looks_ready(r.stdout or "") and not any(m in low for m in trust_markers)
+                        and _fg_not_shell(sid)):
+                    ready_seen += 1
+                    if ready_seen >= 2:
+                        return
+                else:
+                    ready_seen = 0
                 continue
             if _looks_ready(r.stdout or "") and not any(m in low for m in trust_markers):
                 # Let it finish painting before typing into it - the caret shows
@@ -1285,6 +1778,56 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
                     _tmux("send-keys", "-t", _sname(sid), "Enter")
                 return
     threading.Thread(target=watch, daemon=True, name="wt-prime-%s" % sid[:6]).start()
+
+
+# A session name lands in a tmux user option and comes back out of a
+# TAB-separated `list-sessions -F` line, so a tab or newline inside one shifts
+# every later field: phantom worktree groups, a bogus plan, fake sessions. It
+# also travels into the lifeboat record and the box. So every name is cleaned
+# where it enters: control characters become spaces, runs of space collapse,
+# and it is capped. A name that is not text is refused outright, before any
+# shell exists for it to orphan.
+NAME_MAX = 120
+
+
+class BadName(ValueError):
+    pass
+
+
+# Invisible characters that change how a name reads without showing: zero
+# width spaces and joiners, the BOM, and bidi controls (a right-to-left
+# override can make "gpj.exe" display as "exe.jpg"). Removed outright.
+_INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def clean_name(name, allow_none=True):
+    """A session or group name made safe for tmux, or None for "pick one".
+
+    None or an all-blank string means "pick one" when allow_none; text that
+    is not blank but has nothing left after cleaning (only control or
+    invisible characters) is refused, never silently renamed."""
+    if name is None:
+        if allow_none:
+            return None
+        raise BadName("a name is required")
+    if not isinstance(name, str):
+        raise BadName("name must be text, not %s" % type(name).__name__)
+    out = _INVISIBLE_RE.sub("", name)
+    out = "".join(" " if (ord(c) < 32 or 0x7f <= ord(c) < 0xa0
+                          or c in "\u2028\u2029") else c for c in out)
+    out = re.sub(r"\s+", " ", out).strip()[:NAME_MAX].rstrip()
+    if not out:
+        if allow_none and not name.strip():
+            return None
+        raise BadName("the name is empty" if not name.strip()
+                      else "the name has no visible characters")
+    return out
+
+
+def _tmux_value(v):
+    """`v` as one tmux argument. tmux reads an argument ENDING in `;` as a
+    command separator (and drops the `;`), so a trailing one is escaped."""
+    return v[:-1] + "\\;" if v.endswith(";") else v
 
 
 def start_session(name=None, cwd=None, worktree=None, worktree_name=None,
@@ -1311,6 +1854,14 @@ def start_session(name=None, cwd=None, worktree=None, worktree_name=None,
     """
     if not _tmux_available():
         return {"ok": False, "error": "tmux not installed"}
+
+    # Names are checked before the shell exists, like the agent below: a bad
+    # one is answered with an error, never with an unnamed orphan session.
+    try:
+        name = clean_name(name)
+        worktree_name = clean_name(worktree_name)
+    except BadName as e:
+        return {"ok": False, "error": str(e)}
 
     # Resolved BEFORE the shell exists: a name we do not know is a mistake to
     # answer with an error, not with a stray session sitting at a bare prompt.
@@ -1350,17 +1901,17 @@ def start_session(name=None, cwd=None, worktree=None, worktree_name=None,
 
     cols, rows = 80, 24
     r = _tmux("new-session", "-d", "-s", _sname(sid), "-c", start_dir,
-              "-x", str(cols), "-y", str(rows), "/bin/bash", "--login")
+              "-x", str(cols), "-y", str(rows), *login_shell())
     if r.returncode != 0:
         return {"ok": False, "error": (r.stderr or "tmux new-session failed").strip()}
 
     _tmux("set-option", "-t", _sname(sid), "status", "off")
     _tmux("set-option", "-t", _sname(sid), "history-limit", TMUX_HISTORY)
     _tmux("set-option", "-t", _sname(sid), "destroy-unattached", "off")
-    _tmux("set-option", "-t", _sname(sid), "@webname", name)
+    _tmux("set-option", "-t", _sname(sid), "@webname", _tmux_value(name))
     if worktree:
         _tmux("set-option", "-t", _sname(sid), "@webworktree", worktree)
-        _tmux("set-option", "-t", _sname(sid), "@webwtname", worktree_name or worktree)
+        _tmux("set-option", "-t", _sname(sid), "@webwtname", _tmux_value(worktree_name or worktree))
 
     if autostart:
         # @webagent is what the session is running, so the rail can say so and
@@ -1373,7 +1924,9 @@ def start_session(name=None, cwd=None, worktree=None, worktree_name=None,
         if resume and spec["name"].startswith("claude"):
             line = "%s --resume %s" % (spec["cmd"], shlex.quote(resume))
         elif brief and spec["brief_as_arg"]:
-            line = "%s %s" % (spec["cmd"], shlex.quote(brief))
+            # `--` ends the options: a brief that starts with "-" (front
+            # matter, "--yolo") is the prompt, never a flag.
+            line = "%s -- %s" % (spec["cmd"], shlex.quote(brief))
         _tmux("send-keys", "-t", _sname(sid), line, "Enter")
         _prime_agent(sid, spec, None if spec["brief_as_arg"] else brief,
                      send=send_brief)
@@ -1440,9 +1993,13 @@ def stop_all():
 
 
 def rename_session(sid, name):
+    try:
+        name = clean_name(name, allow_none=False)
+    except BadName as e:
+        return {"ok": False, "error": str(e)}
     if not _session_exists(sid):
         return {"ok": False, "error": "session not found"}
-    _tmux("set-option", "-t", _sname(sid), "@webname", name)
+    _tmux("set-option", "-t", _sname(sid), "@webname", _tmux_value(name))
     for s in _tmux_sessions():
         if s["id"] == sid:
             return {"ok": True, "session": s}
@@ -1555,6 +2112,10 @@ def create_worktree_group(name, base=None, count=1, autostart=False, repo=None,
                                       % terminal_worktree.MAX_SESSIONS}
     if not _tmux_available():
         return {"ok": False, "error": "tmux not installed"}
+    try:
+        name = clean_name(name, allow_none=False)
+    except BadName as e:
+        return {"ok": False, "error": "worktree " + str(e)}
 
     # An explicit repo wins; otherwise the folder the app is set to. Checked
     # against the pick list rather than taken on trust, so an id from a stale
@@ -1607,7 +2168,11 @@ def add_session_to_worktree(wt_id, name=None, autostart=False, agent=None):
     if len(existing) >= terminal_worktree.MAX_SESSIONS:
         return {"ok": False, "error": "a worktree holds at most %d sessions"
                                       % terminal_worktree.MAX_SESSIONS}
-    display = _group_display_name(wt_id, existing)
+    try:
+        name = clean_name(name)
+    except BadName as e:
+        return {"ok": False, "error": str(e)}
+    display = clean_name(_group_display_name(wt_id, existing)) or wt_id
     label = name or "%s %d" % (display, _next_group_index(existing, display))
     path = terminal_worktree.worktree_path(wt_id)
     owner = terminal_worktree.owner_repo(wt_id) or START_DIR
@@ -1647,7 +2212,12 @@ def remove_worktree_group(wt_id, force=False, keep_branch=True):
     try:
         # No repo passed: the checkout names its own owner, which is the only
         # answer that stays right when several repos are in play.
-        terminal_worktree.dispose(wt_id, keep_branch=keep_branch, force=True)
+        # The candidates only matter when the folder was deleted by hand and
+        # can no longer name its owner.
+        cands = [] if terminal_worktree.exists(wt_id) else \
+            [r["path"] for r in list_repos().get("repos", [])]
+        terminal_worktree.dispose(wt_id, keep_branch=keep_branch, force=True,
+                                  candidates=cands)
     except terminal_worktree.WorktreeError as e:
         return {"ok": False, "error": str(e), "closed": len(sessions)}
     except subprocess.TimeoutExpired:
@@ -1767,13 +2337,26 @@ def write_session(sid, data):
     # A pane the user scrolled up in is sitting in copy-mode, where keystrokes
     # are copy-mode commands - typed text would vanish instead of reaching the
     # shell. Any real input means the reading is over, so leave the mode first.
-    # Normally a dict lookup and nothing more: see _leave_copy_mode.
-    _leave_copy_mode(sid)
+    # A mouse or focus report is the terminal talking, not typing: it must not
+    # end a scroll (a pointer twitch used to snap the view back to the bottom),
+    # but tmux's own mouse bindings can open a mode from one, so it is noted.
+    # An answer to a terminal query (see _ANSWER_RE) is neither: it goes to
+    # tmux, which reads it, and changes nothing about the pane's mode.
+    if _is_terminal_answer(data):
+        pass
+    elif _is_terminal_report(data):
+        _note_report(sid, data)
+    else:
+        _leave_copy_mode(sid, data)
+    return _write_pty(view, data.encode("utf-8"))
+
+
+def _write_pty(view, raw):
     with view.fd_lock:
         if view.master_fd is None or view._closing:
             return {"ok": False, "error": "session not running"}
         try:
-            os.write(view.master_fd, data.encode("utf-8"))
+            os.write(view.master_fd, raw)
             return {"ok": True}
         except OSError as e:
             return {"ok": False, "error": str(e)}
@@ -1784,39 +2367,241 @@ def write_session(sid, data):
 # tmux owns the screen. Lines that scroll off a pane go into tmux's own history
 # (`history-limit`, TMUX_HISTORY above) and NEVER into the scrollback of the
 # terminal drawing it, because tmux repaints a fixed window instead of pushing
-# lines past its top. So the browser's xterm has no scrollback to move through,
-# however much a session has printed, and the only thing that can scroll a
-# conversation is tmux's copy-mode. That is what scroll_session does.
+# lines past its top. So the browser's xterm has no scrollback to move through.
 #
-# Which panes are scrolled up is tracked here rather than asked of tmux
-# (`#{pane_in_mode}`), because the question has to be answered on every write to
-# decide whether to leave the mode first - and a subprocess per keystroke is not
-# a thing this does. The flag is only ever set by scroll_session, so the cost is
-# one tmux call per scroll gesture.
-_copy_mode = {}               # sid -> True while we have put the pane in copy-mode
+# What CAN scroll depends on what the pane is doing, and only tmux knows that
+# for certain, so every gesture starts with one `display -p` (pane_state):
+#
+#  - A full-screen app on the alternate screen that asked for the mouse -
+#    Claude Code in fullscreen mode, above all - keeps NO tmux history (an
+#    alternate screen never scrolls into it) and scrolls its own transcript
+#    from wheel reports. So the wheel is handed to it as real SGR wheel
+#    reports, written to the tmux client exactly as a terminal would. tmux
+#    passes them on whether its own `mouse` option is on (the WheelUpPane
+#    binding's `send-keys -M`) or off (the pane asked for the mouse).
+#  - A full-screen app on the alternate screen without the mouse (less, vim,
+#    Codex's transcript) gets arrow keys, which is what a terminal's
+#    "alternate scroll" does: they scroll their own way.
+#  - Anything on the normal screen (a shell, Codex inline, classic Claude) has
+#    its history in tmux, and copy-mode is how you read it.
+#
+# This used to be decided in the browser, from xterm's buffer type. That is a
+# side effect of the bytes xterm has been fed, and a reconnect replays only the
+# last 32 KB: once that had wrapped past the tmux client's `ESC[?1049h`, xterm
+# thought it was on the normal screen, the wheel drove copy-mode over a
+# fullscreen Claude with no history, and nothing scrolled. The replay now also
+# restores the modes (see _ModeTracker), but routing no longer depends on it.
+#
+# Whether a pane is in copy-mode is likewise read from tmux, not trusted to a
+# flag. tmux's own mouse bindings (a drag, a wheel on a shell) enter copy-mode
+# without this module knowing, and text typed then vanished into the mode.
+_copy_mode = {}               # sid -> True while the pane was last seen in copy-mode
+_mode_suspect = {}            # sid -> True: a mouse report may have opened a mode
+_mode_checked = {}            # sid -> when pane_in_mode was last read on input
+_user_mode = {}               # sid -> "command" / True: the user drove tmux's prefix
+_pstate = {}                  # sid -> (when, pane_state) - the last answer
 _copy_lock = threading.Lock()
+
+# Typing does not ask tmux on every key: only when something may have put the
+# pane in a mode, and otherwise at most once in this many seconds - which still
+# catches the first key after any idle spell, the case that matters.
+MODE_RECHECK_S = 1.0
+# How long a pane_state answer is good for when a mouse report asks "is this
+# pane an app that owns the mouse?". Claude Code reports every cell the pointer
+# crosses; this keeps that flood from costing a tmux call per report.
+PANE_STATE_TTL = 1.0
 
 # One gesture's ceiling. A flung trackpad should ask for a screenful or two, not
 # walk the whole 50000-line history in a single request.
 SCROLL_MAX_LINES = 500
+# Wheel reports handed to an app in one go. Claude Code scrolls a line per
+# report; more than this per request is a runaway, not a scroll.
+SCROLL_MAX_APP = 120
+
+_REPORT_RE = re.compile(r"^(?:\x1b\[<[0-9;]*[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[IO])+$")
+# The terminal ANSWERING a question, not someone typing. tmux asks on every
+# attach (ESC[c, ESC[>c, ESC[>q, ESC]10;? ESC]11;?), the queries sit near the
+# start of the replay ring, and xterm answers them again on every replay: a
+# second window or a pop-out opening, a reconnect. Taken for typing, the colour
+# answers cancelled copy-mode and threw a pane the user had scrolled up in back
+# to the bottom. Covered: OSC answers (colours ESC]10/11/12/4;..., any
+# terminated OSC: no key makes one), device attributes (ESC[?..c, ESC[>..c),
+# status and cursor position reports (ESC[0n, ESC[r;cR), mode reports
+# (ESC[?..$y) and DCS answers (ESC P>|xterm.js ESC\, ESC P1$r... ESC\).
+# The bytes still go to the pty - tmux reads its answers - they just do not
+# count as input. (A key could only collide with CPR: Shift+F3 is ESC[1;2R,
+# and it then leaves a scroll in place rather than ending it.)
+_ANSWER_RE = re.compile(
+    r"^(?:\x1b\][0-9]+(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)"
+    r"|\x1b\[[?>=]?[0-9;]*c"
+    r"|\x1b\[\??[0-9]+;[0-9]+R"
+    r"|\x1b\[[0-9]n"
+    r"|\x1b\[\??[0-9;]*\$y"
+    r"|\x1bP[^\x1b]*\x1b\\)+$")
+_WHEEL_RE = re.compile(r"\x1b\[<6[4-7];|\x1b\[M[`abc]")
+
+_PANE_STATE_FMT = ("#{pane_in_mode} #{alternate_on} #{mouse_any_flag} "
+                   "#{mouse_all_flag} #{mouse_sgr_flag} #{history_size} "
+                   "#{pane_width} #{pane_height}")
 
 
-def _leave_copy_mode(sid):
-    """Return a scrolled-up pane to the live view, if we put it in one."""
+def _is_terminal_report(data):
+    """A mouse or focus report xterm generated, or one of its answers to a
+    terminal query (_is_terminal_answer), as opposed to typed input."""
+    return bool(data) and bool(_REPORT_RE.match(data) or _ANSWER_RE.match(data))
+
+
+def _is_terminal_answer(data):
+    """xterm answering a query (colours, device attributes, a status report)."""
+    return bool(data) and bool(_ANSWER_RE.match(data))
+
+
+def pane_state(sid, max_age=0.0):
+    """What the pane is really doing, in one tmux call. None if tmux cannot say.
+
+    `max_age` > 0 accepts the last answer if it is at most that old."""
+    if max_age > 0:
+        with _copy_lock:
+            hit = _pstate.get(sid)
+        if hit and time.time() - hit[0] <= max_age:
+            return hit[1]
+    r = _tmux("display", "-p", "-t", _sname(sid), _PANE_STATE_FMT)
+    st = None
+    if r.returncode == 0:
+        parts = (r.stdout or "").split()
+        if len(parts) == 8 and all(p.lstrip("-").isdigit() for p in parts):
+            v = [int(p) for p in parts]
+            st = {"in_mode": v[0] == 1, "alt": v[1] == 1, "mouse": v[2] == 1,
+                  "mouse_all": v[3] == 1, "sgr": v[4] == 1, "history": v[5],
+                  "width": max(1, v[6]), "height": max(1, v[7])}
     with _copy_lock:
-        if not _copy_mode.pop(sid, False):
+        if st is None:
+            _pstate.pop(sid, None)
+        else:
+            _pstate[sid] = (time.time(), st)
+            if not st["in_mode"] and _user_mode.get(sid) is True:
+                _user_mode.pop(sid, None)    # whatever they opened, it is closed
+    return st
+
+
+def _forget_state(sid):
+    with _copy_lock:
+        _pstate.pop(sid, None)
+
+
+_prefix_cache = []
+
+
+def _prefix_key():
+    """The byte the tmux prefix key sends (C-b unless configured otherwise)."""
+    if not _prefix_cache:
+        key = "\x02"
+        r = _tmux("show-options", "-gv", "prefix")
+        val = (r.stdout or "").strip() if r.returncode == 0 else ""
+        m = re.match(r"^C-([a-z@\[\\\]^_])$", val, re.I)
+        if m:
+            key = chr(ord(m.group(1).upper()) & 0x1f)
+        _prefix_cache.append(key)
+    return _prefix_cache[0]
+
+
+def _cancel_mode(sid):
+    sname = _sname(sid)
+    if _tmux("send-keys", "-t", sname, "-X", "cancel").returncode != 0:
+        _tmux("copy-mode", "-q", "-t", sname)     # some other mode: -q ends any
+    _forget_state(sid)
+
+
+def _note_report(sid, data):
+    """A mouse report is going to the pane: note what it may have done.
+
+    Any mouse use ends a prefix-opened mode's claim on the keyboard: from here
+    on a mode in this pane is the wheel's or a drag's, and typing leaves it.
+
+    A WHEEL report is always suspect (tmux's root WheelUpPane binding turns one
+    over a shell into copy-mode -e). Motion and clicks are suspect too, except
+    over an app that owns the mouse and is not in a mode: there tmux's bindings
+    only pass them on (`send-keys -M`), or with tmux's mouse off nothing binds
+    them at all, so no mode can start - and Claude Code sends one for every
+    cell the pointer crosses, which must not cost the next keystroke a check.
+    """
+    with _copy_lock:
+        _user_mode.pop(sid, None)
+    if not _WHEEL_RE.search(data):
+        st = pane_state(sid, max_age=PANE_STATE_TTL)
+        if st and st["alt"] and st["mouse"] and not st["in_mode"]:
             return
-    # `-X cancel` against a pane that already left the mode by itself (copy-mode
-    # -e exits on reaching the bottom) just fails harmlessly, so this never has
-    # to find out which it was.
-    _tmux("send-keys", "-t", _sname(sid), "-X", "cancel")
+    with _copy_lock:
+        _mode_suspect[sid] = True
 
 
-def scroll_session(sid, lines):
-    """Scroll a session's view through tmux's history. Negative lines is up.
+def _leave_copy_mode(sid, data=""):
+    """Return a scrolled-up pane to the live view before input reaches it.
 
-    Returns `copyMode`: whether the pane is now held in the history rather than
-    following the live output.
+    Reads #{pane_in_mode} rather than trusting _copy_mode, but only when there
+    is a reason to: the flag is set, a mouse report may have opened a mode, or
+    the last look is over MODE_RECHECK_S old. A key that carries the tmux
+    prefix is the user driving tmux on purpose (prefix-[ is copy-mode), so a
+    mode they open that way is left alone until they close it, scroll, or use
+    the mouse (see _note_report and scroll_session).
+    """
+    if data and _prefix_key() in data:
+        with _copy_lock:
+            _user_mode[sid] = "command"   # the key after it is tmux's, unseen
+            _copy_mode.pop(sid, None)
+            _mode_suspect.pop(sid, None)
+        return
+    now = time.time()
+    with _copy_lock:
+        user = _user_mode.get(sid, False)
+        if user == "command":
+            # The key that follows the prefix (`[` for copy-mode, say) is the
+            # command itself: tmux has not acted on it yet, so asking now would
+            # only ever answer "not in a mode". Look from the next key on.
+            _user_mode[sid] = True
+            return
+        flagged = _copy_mode.pop(sid, False)
+        suspect = _mode_suspect.pop(sid, False)
+        stale = now - _mode_checked.get(sid, 0.0) > MODE_RECHECK_S
+        if not (flagged or suspect or user or stale):
+            return
+        _mode_checked[sid] = now
+    st = pane_state(sid)      # also drops _user_mode once the pane is out of it
+    if st is None:
+        if flagged:
+            _cancel_mode(sid)
+        return
+    if not st["in_mode"]:
+        return
+    with _copy_lock:
+        if _user_mode.get(sid) is True:
+            return                         # their own mode: keys are commands
+    _cancel_mode(sid)
+
+
+def _wheel_reports(lines, col, row):
+    """`abs(lines)` SGR wheel reports at a 1-based cell. Negative lines is up."""
+    btn = 64 if lines < 0 else 65
+    return ("\x1b[<%d;%d;%dM" % (btn, col, row)) * abs(lines)
+
+
+def _cell(value, limit):
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return max(1, limit // 2)
+    return max(1, min(limit, v))
+
+
+def scroll_session(sid, lines, col=None, row=None):
+    """Scroll a session by `lines` (negative is up), the way its pane can be.
+
+    `col`/`row` (1-based) is where the pointer is, for an app that cares which
+    part of its screen the wheel is over; the middle of the pane otherwise.
+
+    Returns `route`: "history" (tmux copy-mode), "app-mouse" (wheel reports to
+    a full-screen app) or "app-keys" (arrow keys to one), and `copyMode`:
+    whether the pane is now held in tmux's history.
     """
     try:
         n = int(lines)
@@ -1824,57 +2609,191 @@ def scroll_session(sid, lines):
         return {"ok": False, "error": "lines must be a number"}
     if not n:
         return {"ok": True, "copyMode": bool(_copy_mode.get(sid))}
-    if not _session_exists(sid):
-        return {"ok": False, "error": "session not found"}
+    st = pane_state(sid)
+    if st is None:
+        if not _session_exists(sid):
+            return {"ok": False, "error": "session not found"}
+        return {"ok": False, "error": "tmux did not say what the pane is doing"}
 
     n = max(-SCROLL_MAX_LINES, min(SCROLL_MAX_LINES, n))
-    sname = _sname(sid)
-
-    if n < 0:
-        with _copy_lock:
-            entering = not _copy_mode.get(sid, False)
+    with _copy_lock:
+        # Scrolling makes any mode in this pane the wheel's, not the prefix's.
+        _user_mode.pop(sid, None)
+        if st["in_mode"]:
             _copy_mode[sid] = True
-        if entering:
+        else:
+            _copy_mode.pop(sid, None)
+
+    # A mode over an alternate screen with no history (a stray tmux binding,
+    # a drag) has nothing to show: end it and give the app its wheel back.
+    if st["alt"] and (not st["in_mode"] or st["history"] == 0):
+        if st["in_mode"]:
+            _cancel_mode(sid)
+            with _copy_lock:
+                _copy_mode.pop(sid, None)
+        return _wheel_to_app(sid, n, st, col, row)
+    res = _scroll_history(sid, n, st["in_mode"])
+    _forget_state(sid)
+    return res
+
+
+def _wheel_to_app(sid, n, st, col, row):
+    count = min(abs(n), SCROLL_MAX_APP)
+    if st["mouse"]:
+        view = _get_view(sid)
+        if not view:
+            return {"ok": False, "error": "session not found"}
+        seq = _wheel_reports(-count if n < 0 else count,
+                             _cell(col, st["width"]), _cell(row, st["height"]))
+        # The same bookkeeping as any mouse report written by write_session.
+        _note_report(sid, seq)
+        res = _write_pty(view, seq.encode("ascii"))
+        if not res.get("ok"):
+            return res
+        route = "app-mouse"
+    else:
+        res = _tmux("send-keys", "-t", _sname(sid), "-N", str(count),
+                    "Up" if n < 0 else "Down")
+        if res.returncode != 0:
+            return {"ok": False,
+                    "error": (res.stderr or "").strip() or "keys refused"}
+        route = "app-keys"
+    return {"ok": True, "route": route, "lines": count, "copyMode": False}
+
+
+def _scroll_history(sid, n, in_mode):
+    sname = _sname(sid)
+    if n < 0:
+        if not in_mode:
             # -e so the mode ends by itself the moment you scroll back down to
             # the live output: catching up needs no keystroke and no Escape.
             res = _tmux("copy-mode", "-e", "-t", sname)
             if res.returncode != 0:
-                with _copy_lock:
-                    _copy_mode.pop(sid, None)
-                return {"ok": False,
+                return {"ok": False, "route": "history",
                         "error": (res.stderr or "").strip() or "copy-mode refused"}
-        res = _tmux("send-keys", "-t", sname, "-X", "-N", str(-n), "scroll-up")
-        if res.returncode != 0 and not entering:
-            # The flag said "scrolled up" but the pane had already left the
-            # mode: copy-mode -e ends it the moment a scroll-down reaches the
-            # bottom, and that scroll still succeeds, so nothing cleared the
-            # flag. Every scroll up after that failed with "not in a mode"
-            # until a scroll down happened to repair it - which, with a
-            # trackpad's back-and-forth, made scrolling feel all but broken.
-            # Enter the mode again and repeat the scroll.
-            res = _tmux("copy-mode", "-e", "-t", sname)
-            if res.returncode == 0:
-                res = _tmux("send-keys", "-t", sname, "-X", "-N", str(-n), "scroll-up")
-            if res.returncode != 0:
-                with _copy_lock:
-                    _copy_mode.pop(sid, None)
-    else:
         with _copy_lock:
-            if not _copy_mode.get(sid, False):
-                return {"ok": True, "copyMode": False}   # already live at the bottom
-        res = _tmux("send-keys", "-t", sname, "-X", "-N", str(n), "scroll-down")
+            _copy_mode[sid] = True
+        res = _tmux("send-keys", "-t", sname, "-X", "-N", str(-n), "scroll-up")
         if res.returncode != 0:
-            # The pane left the mode on its own - it reached the bottom - so the
-            # flag was stale rather than the scroll being wrong. Clearing it is
-            # the whole repair, and the caller is now live again.
             with _copy_lock:
                 _copy_mode.pop(sid, None)
-            return {"ok": True, "copyMode": False}
+            return {"ok": False, "route": "history",
+                    "error": (res.stderr or "").strip() or "scroll refused"}
+        return {"ok": True, "route": "history", "copyMode": True}
 
-    if res.returncode != 0:
-        return {"ok": False,
-                "error": (res.stderr or "").strip() or "scroll refused"}
-    return {"ok": True, "copyMode": bool(_copy_mode.get(sid))}
+    if not in_mode:
+        return {"ok": True, "route": "history", "copyMode": False}   # live already
+    _tmux("send-keys", "-t", sname, "-X", "-N", str(n), "scroll-down")
+    # A refusal here only means the pane left the mode on its own (copy-mode -e
+    # ends at the bottom), which is the scroll having worked. Ask which it was.
+    r = _tmux("display", "-p", "-t", sname, "#{pane_in_mode}")
+    still = r.returncode == 0 and r.stdout.strip() == "1"
+    with _copy_lock:
+        if still:
+            _copy_mode[sid] = True
+        else:
+            _copy_mode.pop(sid, None)
+    return {"ok": True, "route": "history", "copyMode": still}
+
+
+# --- the terminal modes a replay has to put back ---------------------------
+#
+# A reconnecting browser gets `term.reset()` and the last SCROLLBACK_MAX bytes.
+# The tmux client sets its terminal's modes once, at attach (`ESC[?1049h` for
+# the alternate screen, the mouse modes, bracketed paste) and never again, so
+# once the ring has wrapped those bytes are gone and the fresh xterm comes up in
+# the wrong modes: the normal buffer, no mouse reporting, no bracketed paste.
+# Clicks then never reach Claude Code, pastes arrive unbracketed.
+#
+# So each view records the modes its client has set, as the bytes go past, and
+# a replay starts with a preamble that sets them again - checked against the
+# pane's real state from tmux, so an app that has the mouse on always gets a
+# terminal that reports it. The preamble is the state at the END of the
+# snapshot; any toggle inside the snapshot replays in order after it and ends
+# in the same place.
+_MODE_RE = re.compile(rb"\x1b\[\?([0-9;]+)([hl])|\x1b([=>])|\x1bc")
+# What an unfinished one of those looks like at the end of a chunk: kept and
+# completed by the next chunk, however the bytes were split.
+_PENDING_RE = re.compile(rb"\x1b(?:\[(?:\?[0-9;]*)?)?")
+_PENDING_MAX = 256
+_ALT_MODES = (47, 1047, 1049)
+_PREAMBLE_ORDER = (1, 1000, 1002, 1003, 1005, 1006, 1015, 1004, 2004)
+
+
+class _ModeTracker:
+    """The DEC private modes a byte stream has left its terminal in."""
+
+    _DEFAULT = {25: True}
+
+    def __init__(self):
+        self.modes = dict(self._DEFAULT)
+        self.keypad = False
+        self._tail = b""
+
+    def feed(self, data):
+        buf = self._tail + data if self._tail else data
+        for m in _MODE_RE.finditer(buf):
+            if m.group(1) is not None:
+                on = m.group(2) == b"h"
+                for p in m.group(1).split(b";"):
+                    if p.isdigit():
+                        num = int(p)
+                        self.modes[1049 if num in _ALT_MODES else num] = on
+            elif m.group(3) is not None:
+                self.keypad = m.group(3) == b"="
+            else:                                   # RIS: a full reset
+                self.modes = dict(self._DEFAULT)
+                self.keypad = False
+        # Only an unfinished sequence is carried over, so nothing is seen twice
+        # and a sequence of any length survives any split, a byte at a time.
+        self._tail = b""
+        esc = buf.rfind(b"\x1b")
+        if esc != -1 and len(buf) - esc <= _PENDING_MAX \
+                and _PENDING_RE.fullmatch(buf, esc):
+            self._tail = bytes(buf[esc:])
+
+    def snapshot(self):
+        return dict(self.modes), self.keypad
+
+    def mouse_screen(self):
+        """The modes that decide where a mouse report goes: the alternate
+        screen and mouse tracking."""
+        m = self.modes
+        return (bool(m.get(1049)), bool(m.get(1000)), bool(m.get(1002)), bool(m.get(1003)))
+
+    @staticmethod
+    def preamble(snap, pane=None):
+        modes, keypad = snap
+        modes = dict(modes)
+        if pane:
+            if pane.get("alt"):
+                modes[1049] = True
+            if pane.get("mouse") and not any(modes.get(m) for m in (1000, 1002, 1003)):
+                # tmux passes the app's mouse on as button tracking and SGR,
+                # plus any-motion when the app asked for that.
+                modes[1000] = modes[1002] = modes[1006] = True
+                if pane.get("mouse_all"):
+                    modes[1003] = True
+        out = []
+        if modes.get(1049):
+            out.append(b"\x1b[?1049h")
+        for m in _PREAMBLE_ORDER:
+            if modes.get(m):
+                out.append(b"\x1b[?%dh" % m)
+        if not modes.get(25, True):
+            out.append(b"\x1b[?25l")
+        if keypad:
+            out.append(b"\x1b=")
+        return b"".join(out)
+
+
+def replay_bytes(view, sid=None):
+    """What a fresh browser is handed: the mode preamble, then the ring."""
+    with view.scrollback_lock:
+        snapshot = bytes(view.scrollback)
+        modes = view.modes.snapshot()
+    pane = pane_state(sid or view.id)
+    return _ModeTracker.preamble(modes, pane) + snapshot
 
 
 # A session has ONE tmux window shared by every browser viewing it, so it can
@@ -1990,8 +2909,10 @@ def iter_session_events(sid):
             # under a live session, and that new client's screen is exactly what
             # the browser has not got; an empty one tells it to clear a pane whose
             # contents are now a lie.
-            with view.scrollback_lock:
-                snapshot = bytes(view.scrollback)
+            #
+            # It starts with the terminal modes the client set at attach (see
+            # _ModeTracker): once the ring has wrapped they are not in it.
+            snapshot = replay_bytes(view, sid)
             yield {"type": "replay",
                    "data": base64.b64encode(snapshot).decode("ascii")}
 
@@ -2054,6 +2975,48 @@ def stream_session_output(sid):
 _TRIM_SCAN = 512
 
 
+def _seq_end(buf, i, stop=None):
+    """Just past the escape sequence that starts at buf[i] (an ESC); -1 when
+    it does not end before `stop` (default: the end of buf).
+
+    CSI (ESC [) ends at its final byte. DCS, SOS, OSC, PM and APC (ESC P, X,
+    ], ^, _) carry a string of any length and end at BEL or ST (ESC \\); any
+    other ESC inside one cuts it short and starts a sequence of its own. ESC
+    with intermediate bytes (0x20-0x2F, as in ESC ( B) ends at the first byte
+    after them; anything else is ESC plus one byte."""
+    n = len(buf) if stop is None else min(stop, len(buf))
+    j = i + 1
+    if j >= n:
+        return -1
+    kind = buf[j]
+    if kind == 0x5B:                                 # CSI
+        j += 1
+        while j < n:
+            b = buf[j]
+            if 0x40 <= b <= 0x7E:
+                return j + 1
+            if b == 0x1B:
+                return j
+            j += 1
+        return -1
+    if kind in (0x50, 0x58, 0x5D, 0x5E, 0x5F):       # a string, to BEL or ST
+        bel = buf.find(b"\x07", j + 1, n)
+        esc = buf.find(b"\x1b", j + 1, n)
+        if bel != -1 and (esc == -1 or bel < esc):
+            return bel + 1
+        if esc == -1 or esc + 1 >= n:
+            return -1
+        return esc + 2 if buf[esc + 1] == 0x5C else esc
+    if 0x20 <= kind <= 0x2F:                         # intermediates, then final
+        j += 1
+        while j < n and 0x20 <= buf[j] <= 0x2F:
+            j += 1
+        if j >= n:
+            return -1
+        return j if buf[j] == 0x1B else j + 1
+    return j + 1
+
+
 def _trim_scrollback(buf, limit):
     """Drop the oldest bytes down to `limit`, cutting only where a terminal can
     safely start reading.
@@ -2067,22 +3030,27 @@ def _trim_scrollback(buf, limit):
     been running long enough to wrap this buffer - and only after a reconnect,
     which is what made it look random.
 
-    So: cut at `limit`, then walk forward to the next ESC, which is always a
-    valid place to begin. If there is no ESC nearby, the region is plain text
-    and any byte that is not a UTF-8 continuation will do.
+    The buffer always starts at a clean point (this is the only thing that
+    cuts it), and an escape sequence never contains an ESC except a string's
+    closing ST. So the last ESC before the cut starts the only sequence the cut
+    can be inside: if that sequence runs past the cut, the cut moves to just
+    after it. One that never ends (an app mid-way through writing it) is kept
+    whole rather than halved, unless that would keep far too much. In plain
+    text the cut only has to avoid the middle of a UTF-8 character.
     """
     excess = len(buf) - limit
     if excess <= 0:
         return
     start = excess
-    stop = min(len(buf), start + _TRIM_SCAN)
-    esc = buf.find(b"\x1b", start, stop)
-    if esc != -1:
-        start = esc
-    else:
-        # No sequence in reach: just do not start inside a multi-byte character.
-        while start < stop and (buf[start] & 0xC0) == 0x80:
-            start += 1
+    back = buf.rfind(b"\x1b", 0, start)
+    if back != -1:
+        end = _seq_end(buf, back)
+        if end == -1:
+            start = back if len(buf) - back <= limit + _TRIM_SCAN * 16 else len(buf)
+        elif end > start:
+            start = end
+    while start < len(buf) and (buf[start] & 0xC0) == 0x80:
+        start += 1
     del buf[:start]
 
 
@@ -2122,6 +3090,9 @@ def _reader_loop(view):
             # queued for it instead, and nothing is delivered twice.
             with view.scrollback_lock:
                 view.scrollback.extend(data)
+                before = view.modes.mouse_screen()
+                view.modes.feed(data)
+                changed = view.modes.mouse_screen() != before
                 if len(view.scrollback) > SCROLLBACK_MAX:
                     _trim_scrollback(view.scrollback, SCROLLBACK_MAX)
                 # `t` is when the shell produced it. The stream uses it to see a
@@ -2129,6 +3100,11 @@ def _reader_loop(view):
                 # and jump it to the present instead of replaying old frames.
                 view.broadcast({"type": "output", "t": int(time.time() * 1000),
                                 "data": base64.b64encode(data).decode("ascii")})
+            if changed:
+                # The app switched screens or the mouse (it started, or it just
+                # exited): the cached pane state _note_report leans on is now
+                # wrong, so the next report asks tmux afresh.
+                _forget_state(view.id)
     finally:
         # Mark dead before announcing, so anyone who checks .alive on the way
         # past agrees with the message.

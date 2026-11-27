@@ -9,7 +9,8 @@
 #
 #   webterm-state.sh   @webstate - the session's own account of itself, off
 #                      SessionStart / Stop / PermissionRequest / Notification /
-#                      PreToolUse / PostToolUse / SubagentStop / UserPromptSubmit.
+#                      PreToolUse / PostToolUse / SubagentStart / SubagentStop /
+#                      UserPromptSubmit.
 #   webloop-stamp.py   @webloop  - a looping session's deadline, taken from the
 #                      loop's own ScheduleWakeup / CronCreate call, so a dead
 #                      loop goes honestly green instead of sitting yellow.
@@ -36,7 +37,7 @@ echo "==> Installed hooks into ${DEST/#$HOME/~}"
 # is nothing to stamp, and ends `; true` so a failed stamp never fails the hook
 # and so never blocks Claude.
 python3 - "$SETTINGS" "$DEST" <<'PY'
-import json, io, os, shutil, sys, time
+import json, io, os, re, shutil, sys, tempfile, time
 
 settings, dest = sys.argv[1], sys.argv[2]
 state = f'"{dest}/webterm-state.sh"'
@@ -51,15 +52,63 @@ WANT = {
     "PostToolUse":       [f"{loop} PostToolUse >/dev/null 2>&1; true", f"{state} PostToolUse"],
     "PermissionRequest": [f"{state} PermissionRequest"],
     "Notification":      [f"{state} Notification"],
+    "SubagentStart":     [f"{state} SubagentStart"],
     "SubagentStop":      [f"{state} SubagentStop"],
     "Stop":              [f"{loop} Stop >/dev/null 2>&1; true", f"{state} Stop"],
 }
 
 d = {}
+text = None
 if os.path.exists(settings):
     with io.open(settings, encoding="utf-8") as f:
-        d = json.load(f)          # a broken settings.json should stop us, loudly
+        text = f.read()
+    d = json.loads(text)          # a broken settings.json should stop us, loudly
     shutil.copy2(settings, f"{settings}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+
+
+def indent_of(text):
+    """The file's own indentation, so the rewrite differs only where it must:
+    a tab, N spaces, or None for a file written on one line. New files get 2."""
+    if text is None:
+        return 2
+    m = re.search(r"\n([ \t]+)\S", text)
+    if not m:
+        return None if "\n" not in text.strip() else 2
+    ws = m.group(1)
+    return "\t" if ws.startswith("\t") else len(ws)
+
+
+def write_atomic(path, data, like):
+    """Temp file in the same folder, fsync, os.replace: a crash or a full disk
+    leaves the old settings.json whole, never half a file Claude cannot read."""
+    body = json.dumps(data, indent=indent_of(like), ensure_ascii=False)
+    if like is None or like.endswith("\n"):
+        body += "\n"
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".settings.", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        dfd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
 
 hooks = d.setdefault("hooks", {})
 added = 0
@@ -71,9 +120,8 @@ for event, cmds in WANT.items():
         entries.append({"matcher": "", "hooks": [{"type": "command", "command": c} for c in new]})
         added += len(new)
 
-with io.open(settings, "w", encoding="utf-8") as f:
-    json.dump(d, f, indent=2)
-    f.write("\n")
+if added or text is None:
+    write_atomic(settings, d, text)
 
 print(f"==> Wired {added} hook command(s) into {settings.replace(os.path.expanduser('~'), '~')}"
       if added else "==> Hooks already wired, settings.json unchanged in substance")
