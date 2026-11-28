@@ -2065,7 +2065,9 @@ def _scroll_log(req, res):
         with open(SCROLL_LOG, "a", encoding="utf-8") as fh:
             fh.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(
                 {"sid": req.get("sid", ""), "lines": req.get("lines"),
-                 "error": res.get("error", "")}, ensure_ascii=False)[:1000]))
+                 "error": res.get("error", ""),
+                 **({"why": res["why"]} if res.get("why") else {})},
+                ensure_ascii=False)[:1000]))
     except OSError:
         pass
 
@@ -2775,10 +2777,14 @@ def _vps_scroll_once(full_sid, body):
     with _vps_modes_lock:
         t = _vps_modes.get(full_sid)
         modes = dict(t.modes) if t else {}
-    app_mouse = modes.get(1049) and any(modes.get(m) for m in (1000, 1002, 1003))
-    if not app_mouse:
-        return {"ok": False, "error": "the box is too old to scroll this pane "
-                                      "(no /api/terminal/scroll); deploy the box update"}
+    srow = None
+    if _vps_modes_verdict(modes) is None:
+        srow = _vps_row_for_scroll(full_sid)
+    decision = _vps_old_box_wheel(modes, srow)
+    if not decision["wheel"]:
+        return {"ok": False, "why": decision["why"],
+                "error": "the box is too old to scroll this pane "
+                         "(no /api/terminal/scroll); deploy the box update"}
     tm = terminal_manager or _import_manager()
     n = max(-tm.SCROLL_MAX_APP, min(tm.SCROLL_MAX_APP, n))
     col = tm._cell(body.get("col"), 999) if body.get("col") is not None else 40
@@ -2787,8 +2793,88 @@ def _vps_scroll_once(full_sid, body):
     res = _vps_input(full_sid, tm._wheel_reports(n, col, row))
     if res.get("ok"):
         return {"ok": True, "route": "app-mouse", "lines": abs(n),
-                "copyMode": False, "via": "input (old box)"}
+                "copyMode": False, "via": "input (old box)", "why": decision["why"]}
     return res
+
+
+# An old box sends no mode preamble with its replay, so once its 32 KB ring has
+# wrapped past the app's ESC[?1049h / ESC[?1000h a reconnected Mac has seen no
+# modes at all for the pane, and refusing on that alone left every fullscreen
+# Claude on such a box unscrollable. What the Mac does still have is the box's
+# own row for the session: tmux's foreground command. Claude Code is a
+# fullscreen app with the mouse on, so for it the wheel goes in as wheel
+# reports, as it would with the modes in hand. Modes that ARE known always win:
+# a stream that showed the normal screen, or the mouse turned off, is refused
+# whatever the row says. Codex is refused: it runs inline on the normal screen
+# (its transcript view takes arrows, not the mouse), so wheel reports would land
+# in its input as text. So would they in a shell, an editor or anything else.
+_VPS_ROW_FETCH_TIMEOUT = 4.0
+
+
+def _vps_modes_verdict(modes):
+    """True: the relayed stream shows an app that owns the mouse. False: it
+    shows one that does not (the normal screen, or the mouse off). None: it
+    has not said - an old box's wrapped ring, or no stream yet."""
+    alt = modes.get(1049)
+    mouse = [modes.get(m) for m in (1000, 1002, 1003)]
+    mouse_on = any(mouse)
+    if alt and mouse_on:
+        return True
+    if alt is False or (not mouse_on and any(v is False for v in mouse)):
+        return False
+    return None
+
+
+def _vps_cmd_is_claude(cmd):
+    """tmux's foreground command is Claude Code: `claude`, or the version number
+    it renames its process to (e.g. "2.1.199"). A bare `node` is not enough: it
+    is as often a build or a dev server as a Claude install."""
+    cmd = (cmd or "").strip().lower()
+    if not cmd:
+        return False
+    tm = terminal_manager or _import_manager()
+    return cmd == "claude" or tm._looks_like_version(cmd)
+
+
+def _vps_old_box_wheel(modes, row):
+    """Whether an old box's pane gets the wheel as SGR wheel reports through
+    /input: {"wheel": bool, "why": str}. Pure; the caller fetches `row` (the
+    box's session row) and only needs to when the modes have not said."""
+    known = _vps_modes_verdict(modes)
+    if known is True:
+        return {"wheel": True, "why": "modes: alternate screen with the mouse on"}
+    if known is False:
+        return {"wheel": False, "why": "modes: normal screen or mouse off"}
+    if not row:
+        return {"wheel": False, "why": "modes unknown and no session row"}
+    cmd = (row.get("cmd") or "").strip()
+    if _vps_cmd_is_claude(cmd):
+        return {"wheel": True, "why": "modes unknown; foreground is Claude (cmd=%s, agent=%s)"
+                                      % (cmd, row.get("agent") or "-")}
+    return {"wheel": False, "why": "modes unknown; foreground cmd=%s is not Claude"
+                                   % (cmd or "-")}
+
+
+def _vps_row_for_scroll(full_sid):
+    """The box's row for a vps: session, as fresh as it can be had.
+
+    The poller's snapshot while it is current. Once that has gone stale (no
+    answer for _VPS_STALE) its foreground command may no longer be true, so
+    the box is asked again: it has just answered /scroll with a 404, so it is
+    there to ask. None if the row cannot be had."""
+    snap = _vps_snapshot()
+    if snap["online"]:
+        for r in snap["sessions"]:
+            if r.get("id") == full_sid:
+                return r
+    status, res = _vps_get_full("/api/terminal/sessions", timeout=_VPS_ROW_FETCH_TIMEOUT)
+    if not (status == 200 and isinstance(res, dict) and res.get("ok")):
+        return None
+    real = full_sid[len(SID_VPS_PREFIX):] if full_sid.startswith(SID_VPS_PREFIX) else full_sid
+    for r in res.get("sessions") or []:
+        if r.get("id") == real:
+            return dict(r, realid=real, id=full_sid, host="vps")
+    return None
 
 
 # ── Typing latency, logged for a week's look-back ──────────────────────────

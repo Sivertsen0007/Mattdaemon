@@ -9,3 +9,4 @@ dist/
 /box/
 /.claude/
 /audit/2026-11-27-*/
+/test_scroll_vps_oldbox.py
