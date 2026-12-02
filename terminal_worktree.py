@@ -501,13 +501,98 @@ def seed(wt_id, repo):
 
 
 SEED_EXCLUDE = "mts-seed-exclude"
+_SEED_MARK = "# seeded by Mattdaemon (symlinks to the main checkout's config)"
+
+
+def _seed_exclude_text(path, rels):
+    """What our per-worktree exclude file holds: the user's own ignore file
+    (which that setting replaces in this checkout), then our seeded paths."""
+    lines = []
+    g = _effective_excludes_file(path)
+    if g:
+        try:
+            with open(g, encoding="utf-8", errors="replace") as fh:
+                lines.append(fh.read().rstrip("\n"))
+        except OSError:
+            pass
+    lines.append(_SEED_MARK)
+    lines += ["/" + rel for rel in rels]
+    return "\n".join(l for l in lines if l) + "\n"
+
+
+def refresh_seed_exclude(path):
+    """Bring the per-worktree exclude up to date with the user's ignore file.
+
+    The user's patterns were copied in once, at create; edited afterwards
+    (a new `*.log` in ~/.config/git/ignore), they never reached this
+    checkout, because our setting replaces that file here. So on status and
+    finish the copy is rebuilt and rewritten when it differs. Only a file we
+    made, and that git is actually pointed at, is ever touched. Returns True
+    when it was rewritten."""
+    gd = _git("rev-parse", "--absolute-git-dir", cwd=path, timeout=10)
+    gitdir = (gd.stdout or "").strip() if gd.returncode == 0 else ""
+    excl = os.path.join(gitdir, SEED_EXCLUDE) if gitdir else ""
+    if not excl or not os.path.isfile(excl):
+        return False
+    got = _git("config", "--worktree", "--get", "core.excludesFile", cwd=path, timeout=10)
+    if (got.stdout or "").strip() != excl:
+        return False
+    # One refresh per repo at a time (status and finish can race, and so can
+    # two engines): the same per-repo lock the config writes use.
+    with _RepoConfigLock(_common_dir(path) or gitdir):
+        try:
+            with open(excl, encoding="utf-8", errors="replace") as fh:
+                cur = fh.read()
+        except OSError:
+            return False
+        if _SEED_MARK not in cur:
+            return False
+        # Our section is always the last one, and the user's own file (copied
+        # in above it) may contain our marker line too: split at the LAST
+        # marker, and only ever keep paths we seed.
+        rels = [ln[1:] for ln in cur.rsplit(_SEED_MARK, 1)[1].splitlines()
+                if ln.startswith("/") and ln[1:] in SEED_PATHS]
+        want = _seed_exclude_text(path, rels)
+        if want == cur:
+            return False
+        return _write_atomic(excl, want)
+
+
+def _write_atomic(dest, text):
+    """Write `text` to `dest` through a temp file of its own in the same
+    folder (mkstemp: never a name another writer shares), then rename."""
+    import tempfile
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(dest) + ".",
+                                   suffix=".tmp", dir=os.path.dirname(dest))
+    except OSError:
+        return False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, dest)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
 def _effective_excludes_file(path):
-    """The core.excludesFile git would use in `path` today, or the default
-    global ignore file, or "" when there is none."""
-    r = _git("config", "--path", "--get", "core.excludesFile", cwd=path, timeout=10)
-    f = (r.stdout or "").strip() if r.returncode == 0 else ""
+    """The core.excludesFile git would use in `path` were it not for our own
+    per-worktree one, or the default global ignore file, or "" when there is
+    none. The worktree scope is skipped on purpose: once exclude_seeded has
+    run, that setting points at our copy, and the copy is what we refresh
+    FROM the user's file, never from itself."""
+    f = ""
+    for scope in ("--local", "--global", "--system"):
+        r = _git("config", scope, "--includes", "--path", "--get", "core.excludesFile",
+                 cwd=path, timeout=10)
+        f = (r.stdout or "").strip() if r.returncode == 0 else ""
+        if f:
+            break
     if not f:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
             os.path.expanduser("~"), ".config")
@@ -598,20 +683,10 @@ def exclude_seeded(path, rels):
         v = _git("config", "--local", "--get", key, cwd=path, timeout=10)
         if v.returncode == 0 and (v.stdout or "").strip() not in ("", "false"):
             return False
-    lines = []
-    g = _effective_excludes_file(path)
-    if g:
-        try:
-            with open(g, encoding="utf-8", errors="replace") as fh:
-                lines.append(fh.read().rstrip("\n"))
-        except OSError:
-            pass
-    lines.append("# seeded by Mattdaemon (symlinks to the main checkout's config)")
-    lines += ["/" + rel for rel in rels]
     excl = os.path.join(gitdir, SEED_EXCLUDE)
     try:
         with open(excl, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(l for l in lines if l) + "\n")
+            fh.write(_seed_exclude_text(path, rels))
     except OSError:
         return False
     cd = _git("rev-parse", "--git-common-dir", cwd=path, timeout=10)
@@ -686,7 +761,13 @@ def _worktree_add(branch, path, base, repo):
     has created anything. One retry after a beat gets past it; anything that
     got as far as making the folder or the branch is never retried blind."""
     r = _git("worktree", "add", "-b", branch, path, base, cwd=repo)
-    if r.returncode != 0 and "failed to read .git/config" in ((r.stderr or "") + (r.stdout or "")):
+    err = (r.stderr or "") + (r.stdout or "")
+    # The same race on another create's half-made metadata: git lists the
+    # worktrees before adding one, and a parallel add whose .git/worktrees/<id>
+    # has no commondir yet fails it ("failed to read .git/worktrees/<id>/
+    # commondir") after the branch is made but before the folder is.
+    if r.returncode != 0 and ("failed to read .git/config" in err
+                              or ("failed to read" in err and "commondir" in err)):
         time.sleep(0.3)
         if not os.path.exists(path):
             if _git("rev-parse", "--verify", "--quiet", "refs/heads/" + branch, cwd=repo).returncode == 0:
@@ -825,6 +906,7 @@ def status(wt_id, base=None):
         return out
     repo = owner_repo(wt_id)
     out["base"] = base or (default_branch(repo) if repo else "")
+    refresh_seed_exclude(path)          # before git status reads it
     lines = _porcelain(wt_id, path)
     if lines is not None:
         out["dirty"] = len(lines)
@@ -910,6 +992,9 @@ def finish(wt_id, message=None, open_pr=True):
     if not repo:
         raise WorktreeError("cannot tell which repo this worktree belongs to")
     branch = branch_name(wt_id)
+    # status() refreshes the per-worktree exclude too; done here as well so
+    # the `git add -A` below never runs against a stale copy.
+    refresh_seed_exclude(path)
     st = status(wt_id)
     result = {"committed": 0, "pushed": False, "pr": "", "branch": branch,
               "warning": ""}

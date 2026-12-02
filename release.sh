@@ -122,6 +122,38 @@ publish() {
 }
 
 # ── preflight ──────────────────────────────────────────────────────────────
+# Releases come from the PUBLIC repo only. The private branch (stability/*,
+# with box/, .claude/ and the audit reports) is turned into the public tree by
+# scripts/export-public.sh first; this refuses any tree that still holds one of
+# the paths in scripts/private-paths, tracked or just lying on disk.
+[[ -f scripts/private-paths ]] \
+    || die "scripts/private-paths is missing - release from the public repo, made by scripts/export-public.sh"
+PRIVATE_HITS=""
+while IFS= read -r pat; do
+    pat="${pat%%#*}"; pat="$(echo "$pat" | tr -d '[:space:]')"
+    [[ -n "$pat" ]] || continue
+    rel="${pat#/}"; rel="${rel%/}"
+    if [[ "$pat" != /* && "$rel" != */* ]]; then
+        # No slash: a folder (or file) of that name at ANY depth, as in
+        # .gitignore - box/ and .claude/ are refused wherever they sit.
+        tracked="$(git ls-files -- ":(glob)**/$rel" ":(glob)**/$rel/**" | head -1)"
+        found="$(find . \( -path ./.git -o -path ./macapp/.build -o -path ./macapp/build -o -path ./dist \) -prune \
+                 -o -name "$rel" -print 2>/dev/null | head -1)"
+        if [[ -n "$tracked" || -n "$found" ]]; then PRIVATE_HITS+=" ${tracked:-${found#./}}"; fi
+        continue
+    fi
+    tracked="$(git ls-files -- ":(glob)$rel" ":(glob)$rel/**" | head -1)"
+    # shellcheck disable=SC2206
+    ondisk=( $rel )
+    if [[ -n "$tracked" || -e "${ondisk[0]}" ]]; then PRIVATE_HITS+=" $rel"; fi
+done < scripts/private-paths
+[[ -z "$PRIVATE_HITS" ]] || die "this tree has private paths:$PRIVATE_HITS
+releases are cut from the public clone (~/Documents/Mattdaemon), never from the
+private branch: run scripts/export-public.sh on the private branch to bring the
+changes over, then release from the public clone (see RELEASING.md)"
+case "$(git rev-parse --abbrev-ref HEAD)" in
+    stability/*|step/*) die "on the private branch $(git rev-parse --abbrev-ref HEAD) - releases come from the public repo's main (see RELEASING.md)" ;;
+esac
 git diff --quiet && git diff --cached --quiet || die "uncommitted changes - commit or stash them first"
 UNTRACKED="$(git ls-files --others --exclude-standard -- static hooks '*.py')"
 [[ -z "$UNTRACKED" ]] || die "untracked files would ship in the app but not be in the tag:

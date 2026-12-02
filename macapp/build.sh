@@ -68,15 +68,36 @@ cp ../setup.py "$APP/Contents/Resources/setup.py"
 cp ../lifeboat.py "$APP/Contents/Resources/lifeboat.py"
 cp ../updater.py "$APP/Contents/Resources/updater.py"
 cp ../bugreport.py "$APP/Contents/Resources/bugreport.py"
+cp ../agentconn.py "$APP/Contents/Resources/agentconn.py"
 echo "$VERSION" > "$APP/Contents/Resources/VERSION"
 rm -rf "$APP/Contents/Resources/static"
 cp -R ../static "$APP/Contents/Resources/static"
+
+# 2'. The status hooks travel with the app: both scripts, the installer and its
+#     one implementation (hookinstall.py), plus a manifest of their hashes and
+#     every older version of ours from git. The engine compares ~/.claude
+#     against these on start and in Settings > About & updates, so an in-app
+#     update that brings new hooks can offer "Update hooks" instead of leaving
+#     the old ones in place for ever.
+echo "==> Bundling the status hooks"
+rm -rf "$APP/Contents/Resources/hooks"
+mkdir -p "$APP/Contents/Resources/hooks"
+for f in webterm-state.sh webloop-stamp.py install.sh hookinstall.py; do
+    cp "../hooks/$f" "$APP/Contents/Resources/hooks/$f"
+done
+chmod 0755 "$APP/Contents/Resources/hooks/"*.sh "$APP/Contents/Resources/hooks/webloop-stamp.py"
+# Fails the build when git cannot list the older versions (see hookinstall.py);
+# MATTDAEMON_ALLOW_EMPTY_HOOK_HISTORY=1 builds anyway.
+if ! python3 ../hooks/hookinstall.py manifest "$APP/Contents/Resources/hooks/manifest.json" --version "$VERSION"; then
+    echo "!! the hooks manifest could not be written - refusing to build" >&2
+    exit 1
+fi
 
 # 2a. The bundled engine must be able to import itself. A module added to the
 #     project but forgotten in the copy list above is otherwise a crash on first
 #     launch, and every step between here and there would have looked fine.
 echo "==> Verifying the bundled engine imports"
-if ! ( cd "$APP/Contents/Resources" && python3 -c "import terminal_worktree, terminal_manager, setup, updater, bugreport" ); then
+if ! ( cd "$APP/Contents/Resources" && python3 -c "import sys; sys.path.insert(0, 'hooks'); import terminal_worktree, terminal_manager, setup, updater, bugreport, hookinstall; assert hookinstall.load_manifest('hooks')['version']" ); then
     echo "!! the bundled engine does not import - a module is missing from the copy list above" >&2
     exit 1
 fi

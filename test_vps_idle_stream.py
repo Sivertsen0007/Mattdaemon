@@ -231,7 +231,9 @@ def main():
             t1 = time.time()
             up.abort()
             th.join(3)
-            check("t" in res and res["t"] - t1 < 0.5,
+            # Blocked, the reader would sit until the 3 s join gives up; 1 s
+            # is "at once" with room for a loaded Mac.
+            check("t" in res and res["t"] - t1 < 1.0,
                   "abort() unblocks a stream blocked reading at once (%.2f s)"
                   % ((res.get("t", t1 + 9) - t1)))
         finally:

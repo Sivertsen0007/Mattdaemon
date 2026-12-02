@@ -164,9 +164,12 @@ tool="$(printf '%s' "$JSON" | jq -r '.tool_name // empty' 2>/dev/null)"
 SUBS_TTL=1800
 subs_lock() {
   _SUBS_LOCK="${TMPDIR:-/tmp}/webterm-subs-$(id -u)-$(printf '%s' "${TMUX%%,*}" | cksum | cut -d' ' -f1)-$(tmuxb display-message -p '#{session_name}').lock"
-  _n=0
+  # Given up on wall time, not on a count of rounds: each round also forks
+  # stat and date, so 1500 rounds of "20 ms" took about 53 s, not 30.
+  _t0="$(date +%s)"
+  _wait="${SUBS_LOCK_WAIT:-30}"
+  case "$_wait" in ''|*[!0-9]*) _wait=30 ;; esac
   until mkdir "$_SUBS_LOCK" 2>/dev/null; do
-    _n=$((_n + 1))
     # Taken over only when it is more than 10 s old (by the directory's own
     # mtime): a holder only ever keeps it for a few tmux calls. Never by pid -
     # a waiter that read a pid, saw it gone and removed the lock would remove
@@ -176,7 +179,7 @@ subs_lock() {
       rm -rf "$_SUBS_LOCK"
       continue
     fi
-    [ "$_n" -gt 1500 ] && return 1          # 30 s and still held: give up, count nothing
+    [ $(( $(date +%s) - _t0 )) -ge "$_wait" ] && return 1   # still held: give up, count nothing
     sleep 0.02
   done
   return 0

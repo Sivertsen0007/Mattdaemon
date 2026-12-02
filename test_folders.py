@@ -121,6 +121,16 @@ def main():
                                    timeout=30000)
             check(not errors, f"the page runs clean{' - ' + errors[0] if errors else ''}")
 
+            # The folder is drawn before the session list arrives (its count
+            # reads 0 until then): wait for the sessions, not a fixed time.
+            try:
+                page.wait_for_function(
+                    "() => [...document.querySelectorAll('.folder')].some(f =>"
+                    " f.querySelector('.fname')?.textContent.includes('Saved for later')"
+                    " && f.querySelector('.count')?.textContent === '1')", timeout=15000)
+            except Exception:
+                pass                      # the check below reports it
+
             print("\nTHE OLD SAVED LIST MIGRATES")
             check(folder("Saved for later").count() == 1, "a 'Saved for later' folder exists")
             check(folder("Saved for later").locator(".count").inner_text() == "1",

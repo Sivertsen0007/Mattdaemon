@@ -7,7 +7,7 @@
 #                                  (add --go to do it; without, a dry run too)
 #
 # What --go does, in order:
-#   1. builds this checkout as v0.3.90 into a temp folder (BELOW the coming
+#   1. builds this checkout as its VERSION (v0.3.91) into a temp folder (BELOW the coming
 #      0.4.0, so the real release is still offered to you later) and checks the
 #      signature, including that the installed app would accept it as an update;
 #   2. makes a backup folder outside ~/Applications, ~/Mattdaemon-backups/<time>/:
@@ -53,7 +53,10 @@ for a in "$@"; do
     esac
 done
 
-TEST_VERSION="${MATTDAEMON_TEST_VERSION:-0.3.90}"
+# The test build's version is this checkout's VERSION (0.3.91 on the
+# stability branch): below the coming 0.4.0, so 0.4.0 is still offered later.
+TEST_VERSION="${MATTDAEMON_TEST_VERSION:-$(tr -d '[:space:]' < VERSION 2>/dev/null)}"
+[[ "$TEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "!! VERSION says '$TEST_VERSION', not X.Y.Z" >&2; exit 2; }
 SIGN_ID="${MATTDAEMON_SIGN_ID:-Mattdaemon Local Signing}"
 DEST_DIR="${MATTDAEMON_INSTALL_DIR:-$HOME/Applications}"
 case "$DEST_DIR" in /*) ;; *) echo "!! the install folder must be an absolute path, not '$DEST_DIR'" >&2; exit 2 ;; esac

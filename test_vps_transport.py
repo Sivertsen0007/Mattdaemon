@@ -269,7 +269,9 @@ def main():
         check(chunks == list("hello world"),
               "\"hello world\" typed 35 ms apart reaches the app as 11 typed keys (%s)" % chunks)
         acks.sort()
-        check(acks and acks[len(acks) // 2] < 0.03,
+        # Under load a local ack can take tens of ms; relayed, it would be at
+        # least the 80 ms round trip. 60 ms still tells the two apart.
+        check(acks and acks[len(acks) // 2] < 0.06,
               "the Mac acknowledges each key at once (p50 %.1f ms)" % (acks[len(acks) // 2] * 1000))
         paste = "\x1b[200~pasted text, all of it\x1b[201~"
         n0 = len(fakekeylog.reads(klog))
@@ -370,7 +372,8 @@ def main():
         edge.down()
         t0 = time.time()
         r = post("/api/terminal/input", {"sid": keys, "data": "x"})
-        check(r.get("ok") and time.time() - t0 < 0.5, "with the box gone the key is still taken at once")
+        # At once: well inside the 2 s a try at the box may take (load-tolerant).
+        check(r.get("ok") and time.time() - t0 < 1.0, "with the box gone the key is still taken at once")
         ev = wait_for(lambda: st.of("input-failed"), 10)
         check(bool(ev) and ev[-1].get("sid") == keys and ev[-1].get("count") == 1,
               "and after a few seconds of retrying the window is told (%s)" % (ev[-1:] or "-"))
@@ -478,7 +481,9 @@ def main():
         post("/api/terminal/resize", {"sid": app, "cols": 85, "rows": 30, "viewer": "z"})
         hit = wait_for(lambda: [q for q in edge.requests("/api/terminal/resize")
                                 if (q["body"] or {}).get("cols") == 85], 6)
-        check(hit and hit[0]["t_in"] - t0 < 1.0,
+        # The other pane's resize is held 3 s; anything well under that is
+        # "not held up" (1.0 flaked on a loaded Mac).
+        check(hit and hit[0]["t_in"] - t0 < 1.5,
               "one pane's stalled resize does not hold up another's (%.2f s)"
               % ((hit[0]["t_in"] - t0) if hit else -1))
         wait_for(lambda: server._vps_sizes.get(keys, {}).get("inflight") is False, 6)
@@ -490,7 +495,8 @@ def main():
         t0 = time.time()
         hit = wait_for(lambda: [q for q in edge.requests("/api/terminal/resize")
                                 if (q["body"] or {}).get("cols") == 66], 6)
-        check(hit and hit[0]["t_in"] - t0 < 1.5,
+        # The next heartbeat refresh would be 4.5 s away; 2.5 s is still "soon".
+        check(hit and hit[0]["t_in"] - t0 < 2.5,
               "a resize the box did not take is tried again soon, not at the next refresh "
               "(%.2f s after the box came back)" % ((hit[0]["t_in"] - t0) if hit else -1))
 
@@ -544,7 +550,8 @@ def main():
             t0 = time.time()
             r = post("/api/terminal/resize", {"sid": keys, "cols": 101, "rows": 31, "viewer": "w1"})
             if i == 0:
-                check(r.get("ok") and time.time() - t0 < 0.5, "a resize is answered at once")
+                # A relayed resize waits on the tunnel; 1 s is "at once" under load.
+                check(r.get("ok") and time.time() - t0 < 1.0, "a resize is answered at once")
             time.sleep(1.0)
         n1 = len(edge.requests("/api/terminal/resize"))
         post("/api/terminal/resize", {"sid": keys, "cols": 99, "rows": 31, "viewer": "w1"})

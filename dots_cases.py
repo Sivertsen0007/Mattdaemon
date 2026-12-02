@@ -210,14 +210,16 @@ CASES += [
 # ── The saved live samples (the re-verify's poll2/: real panes of real
 # sessions, not committed because they are the user's own transcripts). When
 # the folder is there, every sample must come out not-red unless it shows a box.
-LIVE_SAMPLES = os.environ.get("MTS_DOTS_SAMPLES") or (
-    "/private/tmp/claude-501/-Users-mathiassivertsen-Documents-AI-Hub/"
-    "bb2a883d-fc82-4d0c-9e99-c8b28cbf8d52/scratchpad/poll2")
+# Point MTS_DOTS_SAMPLES at the poll2/ folder to run them; without it they are
+# skipped (no personal path is baked in here).
+LIVE_SAMPLES = os.environ.get("MTS_DOTS_SAMPLES") or ""
 
 
 def live_samples():
     """[(label, raw pane text, cmd, webstate)] from LIVE_SAMPLES, or []."""
     out = []
+    if not LIVE_SAMPLES:
+        return out
     for f in sorted(glob.glob(os.path.join(LIVE_SAMPLES, "mac", "*.txt"))):
         try:
             meta = open(f[:-4] + ".meta").read().strip().split("|")

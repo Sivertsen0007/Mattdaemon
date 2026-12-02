@@ -93,24 +93,35 @@ what is new, with **Update now**, **Later** and **Skip this version**. Update no
 downloads the zip, checks it against the SHA-256 GitHub publishes, checks it is
 signed by the same certificate as the copy you are running, then quits, swaps the
 app and starts it again. Your sessions keep running through it, because they live
-in tmux, not in the app. If the swap fails, the old app is put back. Settings >
-This install shows your version and has **Check for updates**.
+in tmux, not in the app. If the swap fails, the old app is put back.
+
+The version label at the bottom of the sidebar opens **Settings > About &
+updates**: your version, **Check for updates** (answers in a few seconds),
+**Go back to v...** (the copy the last update replaced), and the state of the
+status hooks, with **Update hooks** when the app carries newer ones. A skipped
+version is offered again after a week. What changed in each release is in its
+notes, for 0.4.0 in [RELEASE-NOTES-0.4.0.md](RELEASE-NOTES-0.4.0.md).
 
 A copy built from source still shows the box, but tells you to update with
 `git pull` instead.
 
 ### Cutting a release
 
-On the Mac that holds the "Mattdaemon Local Signing" certificate, from a clean
-`main`:
+The full checklist is [RELEASING.md](RELEASING.md). In short: the work happens
+on a private branch, `scripts/export-public.sh` turns it into one squashed
+commit on this repo's `main` (only the paths in `scripts/public-paths`, after a
+secret scan and the test suite), and then, on the Mac that holds the
+"Mattdaemon Local Signing" certificate, from a clean `main`:
 
 ```sh
-./release.sh patch --notes notes.md     # or minor / major / 1.2.3, add --dry-run to try it
+./release.sh 0.4.0 --notes RELEASE-NOTES-0.4.0.md     # add --dry-run to try it
 ```
 
-It bumps `VERSION`, builds and signs, zips to `dist/`, commits, tags, pushes and
-creates the GitHub Release. It refuses to publish a build that is not signed with
-that certificate, because every installed copy would refuse it. The notes are
+It runs the tests, builds and signs, checks the signature, zips to `dist/`,
+commits and tags, creates the GitHub release as a draft, pushes the tag and
+only then makes it public. It refuses a build not signed with that
+certificate (every installed copy would refuse it), and refuses to run on the
+private branch or in a tree that still holds a private path. The notes are
 what people read in the update box, so write them for users.
 
 ### Bug reports
@@ -409,6 +420,17 @@ The script copies both into `~/.claude/hooks/`, wires them into the eight events
 what is missing, and leaves your own hooks and settings alone. Restart your
 Claude Code sessions afterwards. The VPS has its own copy of the state hook
 (`aihub-web` socket scope, and it owns Telegram pushes); these are the Mac half.
+
+The app carries these hooks too (`Contents/Resources/hooks/`, with a manifest of
+their hashes and every older version from git). An in-app update swaps only the
+app, so the engine compares `~/.claude` with what it carries on start and in
+**Settings > About & updates**: up to date, out of date, not installed, or
+changed by you. When they are out of date the version label gets its small dot
+and Settings offers **Update hooks**: one click backs up the two scripts and
+`settings.json` under `~/Library/Application Support/MLSuiteTerminal/hook-backups/<time>/`,
+then runs the same install as `hooks/install.sh` (both are `hooks/hookinstall.py`).
+A hook you changed yourself is never replaced without a second, explicit yes.
+Nothing is ever updated silently.
 
 ---
 
@@ -894,6 +916,7 @@ ever existed on that feature branch.
 | `mts-config.json` | Can hold a live VPS token. Gitignored; `build.sh` **fails the build** if one ever ends up in `Contents/Resources`. |
 | `macapp/build/`, `macapp/.build/` | Build output. |
 | `__pycache__/`, `*.pyc` | Obviously. |
+| `box/`, `.claude/`, `audit/2026-11-27-*`, `test_scroll_vps_oldbox.py`, `RELEASING-PRIVATE.md` | Private: the VPS engine copies, test agents, audit reports and the box deploy checklist. Listed once in `scripts/private-paths`, which the export and `release.sh` both read; the export takes only what `scripts/public-paths` allows. |
 
 The example VPS address in the source is `192.0.2.10` / `203.0.113.10` - reserved
 documentation ranges, not anybody's box.
@@ -914,7 +937,13 @@ clipboard is the real clipboard, and the repositories are real repositories.
 | Playwright pass | Chromium | Opens a session, echoes a token, **drags the mouse across it**, and asserts the *system clipboard* now holds exactly that text - from a clipboard deliberately loaded with something else first, so "it was already there" cannot pass for a copy. Then clears it and proves ⌘C does the same. Also walks the setup card as a new user. |
 | `python3 test_terminal_worktree.py` | git | 74 checks against real throwaway repositories: a worktree group is created on the branch and repo you pick, dispose cannot escape its own folder (`../../repo`, `..`, `/etc` are all refused), your own checkout and its `.env` are never touched, and a disposed worktree's branch survives by default so commits are not binned by a cleanup. |
 | `python3 test_webneed.py` | tmux | 23 checks on the status hook and its reader, end to end: a real tmux server on its own socket, the hook invoked exactly as Claude Code invokes it (event in argv, JSON on stdin), and `all_states` on the other side. Proves `ExitPlanMode` reads as a plan where the pane cannot tell, that a headline carrying pipes or tabs cannot break the field the stamp travels in, that `Stop` / `PostToolUse` clear it, and that a green or yellow session is never asked what it wants. |
+| `python3 test_release.py` | git | `release.sh` on a scratch repo with stand-in `gh`, `codesign` and build: the order tests, build, signature check, draft, tag, publish; a failure at any step leaves nothing half done; a private tree is refused. |
+| `python3 test_export_public.py` | git | `scripts/export-public.sh` and the secret scan on scratch repos: only `scripts/public-paths` goes through, every new file is approved by name, a copy of a box or agent file (whole, re-indented or a 20-line part) is refused, `box/` and `.claude/` are taken out at any depth, a planted token, key, Bearer value, password, e-mail, `/Users/<name>` path or bad symlink stops it, the commit message carries counts only and is scanned, `--apply` makes one commit and never pushes. |
+| `python3 test_update_offer.py` | signing key | v0.4.0 is offered to, and installed by, v0.3.1 (with its own updater) and the v0.3.90 / v0.3.91 test builds. |
 | `swift build -c release` | Xcode CLT | The app compiles with the bridge. macOS only. |
+
+`./run-tests.sh` runs every test and selftest, one at a time, each on a tmux
+server of its own (`TESTING.md` covers trying a build before it is released).
 
 ---
 

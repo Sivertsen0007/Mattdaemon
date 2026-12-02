@@ -35,6 +35,8 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The test build is this checkout's VERSION (install-test.sh's default).
+TV = open(os.path.join(HERE, "VERSION")).read().strip()
 sys.path.insert(0, HERE)
 import testenv  # noqa: E402
 testenv.isolate("installtest")
@@ -199,7 +201,7 @@ def main():
             f.write('{"theme": "mine", "hooks": {}}\n')
         old_settings = read(settings)
         new_app = os.path.join(fixtures, "new", "Mattdaemon.app")
-        make_app(new_app, "0.3.90", SIGN_ID, marker="test-build")
+        make_app(new_app, TV, SIGN_ID, marker="test-build")
 
         env = dict(os.environ, HOME=home, MATTDAEMON_INSTALL_DIR=apps, MATTDAEMON_UPDATES_DIR=upd,
                    MATTDAEMON_BACKUP_ROOT=backups, MATTDAEMON_OPEN_CMD=open_cmd,
@@ -224,7 +226,7 @@ def main():
         check(r.returncode == 0, "exits 0 (%s)" % r.stderr.strip()[-200:])
         check(out.count("[dry run]") >= 8, "prints every step (%d)" % out.count("[dry run]"))
         for needle in ("v0.3.1", "v0.2.0", "kept-before", "webterm-state.sh", "webloop-stamp.py",
-                       "settings.json", "hooks/install.sh", "tmux -L mlsterm", "v0.3.90",
+                       "settings.json", "hooks/install.sh", "tmux -L mlsterm", "v" + TV,
                        "Nothing was changed"):
             check(needle in out, "names %r" % needle)
         check(snapshot(home) == before, "and nothing under HOME changed")
@@ -235,9 +237,9 @@ def main():
         wrong = os.path.join(fixtures, "wrong", "Mattdaemon.app")
         make_app(wrong, "0.4.0", SIGN_ID)
         r = run("--go", MATTDAEMON_TEST_BUNDLE=wrong)
-        check(r.returncode != 0 and "not v0.3.90" in r.stderr, "a 0.4.0 build is refused (%s)" % r.stderr.strip()[-120:])
+        check(r.returncode != 0 and "not v" + TV in r.stderr, "a 0.4.0 build is refused (%s)" % r.stderr.strip()[-120:])
         adhoc = os.path.join(fixtures, "adhoc", "Mattdaemon.app")
-        make_app(adhoc, "0.3.90", "-")
+        make_app(adhoc, TV, "-")
         r = run("--go", MATTDAEMON_TEST_BUNDLE=adhoc)
         check(r.returncode != 0 and "nothing was changed" in r.stderr,
               "an ad-hoc signed build is refused (%s)" % r.stderr.strip()[-120:])
@@ -276,8 +278,8 @@ def main():
               "the stale lock is taken over, and released at the end")
         check(r.returncode == 0, "exits 0 (%s)" % (r.stderr.strip()[-300:]))
         check(app_proc.wait(timeout=10) is not None, "the running app was quit first")
-        check(ver(dest) == "0.3.90" and marker(dest) == "test-build" and strict_ok(dest),
-              "v0.3.90 is installed and passes a strict signature check")
+        check(ver(dest) == TV and marker(dest) == "test-build" and strict_ok(dest),
+              "the test build (v%s) is installed and passes a strict signature check" % TV)
         bks = sorted(x for x in os.listdir(backups) if not x.startswith("."))
         bk = os.path.join(backups, bks[-1]) if bks else ""
         check(len(bks) == 1 and not bk.startswith(apps), "one timestamped backup folder, outside Applications (%s)" % bks)
@@ -303,7 +305,7 @@ def main():
         check("manifest.txt" in os.listdir(bk) and "replaced_version 0.3.1" in read(os.path.join(bk, "manifest.txt")),
               "a manifest says what was replaced")
         n_apps = sum(1 for d, ds, _ in os.walk(home) for x in ds if x.endswith(".app"))
-        check(n_apps == 4, "nothing deleted: 0.3.90 installed, 0.3.1 kept + backed up, 0.2.0 aside (%d bundles)" % n_apps)
+        check(n_apps == 4, "nothing deleted: %s installed, 0.3.1 kept + backed up, 0.2.0 aside (%d bundles)" % (TV, n_apps))
 
         print("\n--rollback (dry run first)")
         os.remove(opened)
@@ -324,7 +326,7 @@ def main():
         check(r.returncode == 0, "--rollback --go exits 0 (%s)" % r.stderr.strip()[-300:])
         check(ver(dest) == "0.3.1" and marker(dest) == "the-0.3.1-you-run" and strict_ok(dest),
               "0.3.1 is back in place, signature intact")
-        check(ver(kept) == "0.3.90", "the test build is the kept copy now (Settings: Return to v0.3.90)")
+        check(ver(kept) == TV, "the test build is the kept copy now (Settings: Return to v%s)" % TV)
         check(read(os.path.join(hooks, "webterm-state.sh")).find("OLD") > 0
               and "OLD" in read(os.path.join(hooks, "webloop-stamp.py")), "the old hook files are back")
         s_after = json.load(open(settings))
@@ -355,7 +357,7 @@ def main():
         r1 = run("--go")
         time.sleep(1.1)
         r2 = run("--go")
-        check(r1.returncode == 0 and r2.returncode == 0 and ver(dest) == "0.3.90",
+        check(r1.returncode == 0 and r2.returncode == 0 and ver(dest) == TV,
               "two test installs in a row (%s)" % (r1.stderr + r2.stderr).strip()[-200:])
         r = run("--rollback", "--go")
         check(r.returncode == 0 and "passing over 1 newer" in r.stdout,
@@ -368,7 +370,7 @@ def main():
         check(r.returncode != 0 and "already rolled back" in r.stderr, "and then there is nothing left to roll back")
 
         print("\nAN INTERRUPTED --go: --rollback FINDS ITS KEPT COPY")
-        check(ver(kept) == "0.3.90", "before: the kept slot holds v0.3.90")
+        check(ver(kept) == TV, "before: the kept slot holds v%s" % TV)
         app_proc = start_app()           # 0.3.1 is back, and "runs"
         time.sleep(1.1)
         # The "quit" interrupts install-test.sh itself (TERM to its pid, the
@@ -386,7 +388,7 @@ def main():
         r = run("--rollback", "--go")
         check(r.returncode == 0 and "never swapped" in r.stdout and "did not finish" in r.stdout,
               "rollback says the run did not finish and the app was never swapped (%s)" % r.stderr.strip()[-160:])
-        check(ver(kept) == "0.3.90" and ver(dest) == "0.3.1" and app_proc.poll() is None,
+        check(ver(kept) == TV and ver(dest) == "0.3.1" and app_proc.poll() is None,
               "the kept copy is back in its slot; the app was left alone, still running")
         check(read(settings) == kept_settings and "settings.json: nothing the test install added" in r.stdout,
               "settings.json untouched (nothing was added by that run)")
@@ -403,7 +405,7 @@ def main():
         e2 = dict(env, MATTDAEMON_INSTALL_DIR=a2, MATTDAEMON_UPDATES_DIR=u2)
         r = subprocess.run(["bash", os.path.join(HERE, "macapp", "install-app.sh"), new_app],
                            env=e2, capture_output=True, text=True, timeout=60)
-        check(r.returncode == 0 and ver(os.path.join(a2, "Mattdaemon.app")) == "0.3.90",
+        check(r.returncode == 0 and ver(os.path.join(a2, "Mattdaemon.app")) == TV,
               "installs (%s)" % r.stderr.strip()[-200:])
         check(marker(os.path.join(u2, "Mattdaemon-previous.app")) == "old-install",
               "the replaced 0.3.1 is the kept copy")
@@ -418,7 +420,7 @@ def main():
         r = subprocess.run(["bash", os.path.join(HERE, "macapp", "install-app.sh"), broken],
                            env=e2, capture_output=True, text=True, timeout=60)
         check(r.returncode != 0 and "nothing was changed" in r.stderr
-              and ver(os.path.join(a2, "Mattdaemon.app")) == "0.3.90" and snapshot(work) == before2,
+              and ver(os.path.join(a2, "Mattdaemon.app")) == TV and snapshot(work) == before2,
               "a bundle whose signature is broken is refused before anything moves")
 
         print("\nMOVED-ASIDE COPIES NEVER LAND ON EACH OTHER")
@@ -479,9 +481,11 @@ def main():
                                capture_output=True, text=True, timeout=60)
             check(not left and os.stat(sp).st_mtime_ns == m1 and r.returncode == 0,
                   "%s: no temp file left, and a second run does not rewrite it" % style)
-        inst = read(os.path.join(HERE, "hooks", "install.sh"))
-        check("os.replace" in inst and "fsync" in inst and "ensure_ascii=False" in inst and "mkstemp" in inst,
-              "install.sh writes through a temp file in the same folder, fsync and os.replace")
+        # install.sh runs hooks/hookinstall.py, the one implementation the app shares.
+        inst = read(os.path.join(HERE, "hooks", "hookinstall.py"))
+        check("hookinstall.py" in read(os.path.join(HERE, "hooks", "install.sh"))
+              and "os.replace" in inst and "fsync" in inst and "ensure_ascii=False" in inst and "mkstemp" in inst,
+              "install.sh (hookinstall.py) writes through a temp file in the same folder, fsync and os.replace")
 
         print("\nTHE REAL INSTALL WAS NEVER TOUCHED")
         check(real_state() == real_before, "~/Applications/Mattdaemon.app, ~/.claude hooks and settings, the real kept copy: unchanged")

@@ -339,6 +339,16 @@ def test_node_rule():
             tm._proc_argv = real
     check(classify(quiet, cmd="2.1.332", ws=idle, kids={pp: [("901", "2.1.332")], "901": [("902", "node")]},
                    pane_pid=pp) == "idle", "a version-string Claude with an MCP child stays idle")
+    # Newer Claude Code runs as `claude.exe` (2026-11-30: an idle "Meta" session
+    # sat yellow because that name is not in _QUIET_CMDS). The session list and
+    # the ps snapshot both normalise the name before it is judged.
+    check(tm._norm_cmd("claude.exe") == "claude" and tm._norm_cmd("/usr/local/bin/Claude.EXE") == "Claude"
+          and tm._norm_cmd("vim") == "vim", "claude.exe normalises to claude")
+    check(classify(quiet, cmd=tm._norm_cmd("claude.exe"), ws=idle) == "idle",
+          "an idle claude.exe session is green, not yellow")
+    check(classify(quiet, cmd=tm._norm_cmd("claude.exe"), ws=idle,
+                   kids={pp: [("911", tm._norm_cmd("claude.exe"))], "911": [("912", "node")]},
+                   pane_pid=pp) == "idle", "claude.exe with an MCP child stays idle")
     check(classify(quiet, cmd="vim", ws=idle) == "working", "vim in the foreground stays yellow")
     check(classify(quiet, cmd="make", ws=idle) == "working", "a build in the foreground stays yellow")
 
@@ -392,7 +402,7 @@ def test_live_samples():
     print("\nTHE SAVED LIVE SAMPLES (re-verify poll2/): NO FALSE REDS")
     samples = dots_cases.live_samples()
     if not samples:
-        print("  (no saved samples at %s; skipped)" % dots_cases.LIVE_SAMPLES)
+        print("  (no saved samples at %s; skipped)" % (dots_cases.LIVE_SAMPLES or "MTS_DOTS_SAMPLES, which is not set"))
         return
     import types
     real = tm._tmux
@@ -571,6 +581,56 @@ def test_parallel_subagents():
         _sh.rmtree(lock, ignore_errors=True)
 
 
+def test_subs_lock_gives_up_on_wall_time():
+    """Final sweep 4: a lock held (and kept fresh) by someone else is given up
+    on after a set wall time, measured with `date +%s`, not after 1500 rounds
+    of a 20 ms sleep that forks stat on every round (about 53 s, not 30)."""
+    print("\nSUBS LOCK: GIVES UP ON ELAPSED WALL TIME")
+    import subprocess as sp
+    import threading
+    with open(HOOK) as f:
+        src = f.read()
+    check('_t0="$(date +%s)"' in src and '${SUBS_LOCK_WAIT:-30}' in src,
+        "the wait is wall time from date +%s, 30 s unless set")
+    r = pane(filled(frame(["\u23fa Lock test.", ""])))
+    sock = TMUX_OF(r)
+    lock = os.path.join(os.environ.get("TMPDIR") or "/tmp", "webterm-subs-%d-%s-web-%s.lock" % (
+        os.getuid(), sp.run(["cksum"], input=sock, capture_output=True, text=True).stdout.split()[0],
+        r))
+    os.makedirs(lock, exist_ok=True)
+    stop = threading.Event()
+
+    def keep_fresh():               # a holder that never lets go: no takeover
+        while not stop.wait(1.0):
+            try:
+                os.utime(lock)
+            except OSError:
+                pass
+    toucher = threading.Thread(target=keep_fresh, daemon=True)
+    toucher.start()
+    old = os.environ.get("SUBS_LOCK_WAIT")
+    os.environ["SUBS_LOCK_WAIT"] = "4"
+    try:
+        t = threading.Thread(target=fire, args=(r, "SubagentStart", {"agent_id": "w"}))
+        t0 = time.time()
+        t.start()
+        t.join(20)
+        waited = time.time() - t0
+        # 4 s by whole seconds of `date` (so 3 to 5 s), plus start-up; generous under load,
+        # but nowhere near the minute the round count took.
+        check(not t.is_alive() and 2.5 <= waited < 20,
+            "a held lock is given up after 4 s of wall time (%.1f s)" % waited)
+    finally:
+        if old is None:
+            os.environ.pop("SUBS_LOCK_WAIT", None)
+        else:
+            os.environ["SUBS_LOCK_WAIT"] = old
+        stop.set()
+        toucher.join(3)
+        import shutil as _sh
+        _sh.rmtree(lock, ignore_errors=True)
+
+
 def test_install_wires_subagent_start():
     """hooks/install.sh wires every event the count needs, in a throwaway HOME."""
     print("\nINSTALL.SH WIRES SubagentStart AND SubagentStop")
@@ -613,7 +673,7 @@ def main():
         for t in (test_transcript_vs_live_row, test_padding, test_attention_stamp, test_esc_mid_turn,
                   test_hook_sequences, test_webloop, test_node_rule, test_verifier_cases,
                   test_live_samples, test_hook_needs_the_real_input_box, test_all_states,
-                  test_parallel_subagents, test_install_wires_subagent_start,
+                  test_parallel_subagents, test_install_wires_subagent_start, test_subs_lock_gives_up_on_wall_time,
                   test_subagent_stress):
             try:
                 t()

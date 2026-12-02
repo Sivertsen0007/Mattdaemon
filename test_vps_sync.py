@@ -168,6 +168,10 @@ class BoxHandler(BaseHTTPRequestHandler):
 def free_port(ports):
     for p in ports:
         s = socket.socket()
+        # The fake box binds with SO_REUSEADDR (ThreadingHTTPServer), so the
+        # probe must too: without it a port a previous run left in TIME_WAIT
+        # reads as taken, and four such ports was "no free port".
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", p))
             s.close()
@@ -189,6 +193,35 @@ def main():
     if not tm._tmux_available():
         print("SKIP: no tmux")
         return 0
+
+    print("A PORT A PREVIOUS RUN LEFT IN TIME_WAIT IS STILL FREE")
+    # A port of this check's own (8834-8837, never the fake box's): put it in
+    # TIME_WAIT the way a previous run's fake box leaves it - the server side
+    # closes first - then probe it as the fake box's port would be.
+    tw_port = None
+    for p in (8837, 8836, 8835, 8834):
+        try:
+            lst = socket.socket()
+            lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            lst.bind(("127.0.0.1", p))
+            lst.listen(1)
+        except OSError:
+            lst.close()
+            continue
+        cli = socket.create_connection(("127.0.0.1", p), timeout=5)
+        acc, _ = lst.accept()
+        acc.close()
+        cli.recv(1)
+        cli.close()
+        lst.close()
+        tw_port = p
+        break
+    try:
+        got = free_port([tw_port]) if tw_port else None
+    except SystemExit:
+        got = None
+    check(tw_port and got == tw_port,
+          "the port probe takes a port in TIME_WAIT (SO_REUSEADDR) (%s)" % tw_port)
 
     box_port = free_port(PORTS)
     boxd = ThreadingHTTPServer(("127.0.0.1", box_port), BoxHandler)
@@ -273,7 +306,10 @@ def main():
         server._vps_poll_once()
         call("GET", "/api/terminal/repos")    # warms the LOCAL repo scan (slow, cached 30 s)
         server._vps_cache_drop("/api/terminal/repos", "/api/terminal/worktrees")
-        BOX.list_delay = 4.0
+        # Twice the Mac's 1.5 s first wait, and 3 s inside its 6 s request
+        # timeout: 4 s left too little room on a loaded Mac, where the fetch
+        # timed out and the cache held "nothing" instead of the box's answer.
+        BOX.list_delay = 3.0
         t0 = time.time()
         code, r = call("GET", "/api/terminal/worktrees")
         t1 = time.time() - t0
@@ -283,7 +319,22 @@ def main():
         code, r = call("GET", "/api/terminal/repos")
         t2 = time.time() - t0
         check(code == 200 and t2 < 3.0, "the same for /repos (%.1f s)" % t2)
-        time.sleep(4.5)                      # the background fetch lands
+        # The background fetch lands after the box's 3 s. Under load it can
+        # take longer, so wait for it to have landed (each ask must still be
+        # answered at once) rather than sleeping a fixed 4.5 s, then time one
+        # more ask against the cache.
+        vps_ids = lambda r: [g["id"] for g in r.get("worktrees", []) if g.get("host") == "vps"]
+        end, slowest = time.time() + 20, 0.0
+        time.sleep(2.5)
+        while time.time() < end:
+            t0 = time.time()
+            code, r = call("GET", "/api/terminal/worktrees")
+            slowest = max(slowest, time.time() - t0)
+            if vps_ids(r) == ["vps:g1"]:
+                break
+            time.sleep(0.25)
+        check(slowest < 3.0, "every ask while the fetch is out is answered within the short wait "
+              "(slowest %.2f s)" % slowest)
         t0 = time.time()
         code, r = call("GET", "/api/terminal/worktrees")
         t3 = time.time() - t0
@@ -299,10 +350,19 @@ def main():
         BOX.list_delay = 0.0
         BOX.groups = [{"id": "g2", "name": "G2", "sessions": []}]
         code, r = call("POST", "/api/terminal/worktree/remove", {"id": "vps:g1"})
-        code, r = call("GET", "/api/terminal/worktrees")
-        check("vps:g2" in [g["id"] for g in r.get("worktrees", [])],
+        # Fresh means the old g1 is never served again. Under load the first
+        # ask may come back "loading" before the refetch lands; that is not
+        # stale, so ask until g2 shows, and fail on any g1 seen on the way.
+        seen, end = [], time.time() + 10
+        while time.time() < end:
+            code, r = call("GET", "/api/terminal/worktrees")
+            seen.append(vps_ids(r))
+            if "vps:g2" in seen[-1]:
+                break
+            time.sleep(0.2)
+        check(seen and "vps:g2" in seen[-1] and not any("vps:g1" in x for x in seen),
               "a worktree change through here drops the cache: the next list is fresh (%s)"
-              % [g["id"] for g in r.get("worktrees", [])])
+              % seen[-3:])
 
         print("\nLIFEBOAT RESTORE THROUGH THE BOX")
         BOX.restore = (200, {"ok": False, "restored": [], "failed": [{"sid": "abc123", "error": "boom"}]})

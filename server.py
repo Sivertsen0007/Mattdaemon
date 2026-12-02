@@ -37,6 +37,7 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -76,6 +77,14 @@ if HERE not in sys.path:
 import setup  # noqa: E402  (must follow the sys.path line above)
 import updater  # noqa: E402
 import bugreport  # noqa: E402
+# The status hooks bundled with this engine (hooks/ next to server.py, in a
+# checkout and in the app's Resources alike) and the one module that checks
+# and installs them (also behind hooks/install.sh and install-test.sh).
+HOOKS_SRC = os.path.join(HERE, "hooks")
+if HOOKS_SRC not in sys.path:
+    sys.path.insert(1, HOOKS_SRC)
+import hookinstall  # noqa: E402
+import agentconn  # noqa: E402
 
 # Content types for the handful of things we serve out of static/.
 _CONTENT_TYPES = {
@@ -194,8 +203,12 @@ def box_version():
         data = _json_or_none(raw)
         if isinstance(data, dict):
             v = data.get("version") or data.get("engineVersion")
-            if isinstance(v, str) and updater.parse_version(v):
-                version = v.lstrip("v")
+            # deploy-box.sh stamps `X.Y.Z+<short git sha>` (and `.dirty` after
+            # an uncommitted deploy): the release, plus which build of it.
+            core, plus, build = (v or "").partition("+") if isinstance(v, str) else ("", "", "")
+            if updater.parse_version(core) and (
+                    not plus or re.fullmatch(r"[0-9A-Za-z.-]{1,40}", build)):
+                version = v.strip().lstrip("v")
                 break
     if version:
         ans = {"ok": True, "configured": True, "state": "reported", "version": version}
@@ -504,6 +517,231 @@ def _vps_agent_names():
                               if isinstance(a, dict) and a.get("name"))
     _vps_agents_cache = (time.time(), names)
     return names
+
+
+# ── agent connections (Settings > Agents; see agentconn.py) ─────────────────
+AGENT_MARK = "\u25C6 "        # the start of every agent session's name
+_roster_lock = threading.Lock()
+_roster_cache = {"at": 0.0, "data": None}
+ROSTER_TTL = 10                 # only folds near-simultaneous asks into one --list
+_roster_fetch = threading.Lock()  # one --list in flight at a time
+
+
+def agent_connections():
+    """The user's connections; someone who never built one gets Claude Code's
+    own agents for their working folder."""
+    conns = setup.load_config().get("agentConnections")
+    if not isinstance(conns, list):
+        return agentconn.default_connections(terminal_manager.START_DIR)
+    out = []
+    for c in conns:
+        try:
+            out.append(agentconn.normalise(c, taken={x["id"] for x in out}))
+        except agentconn.ConnError:
+            continue
+    return out
+
+
+def _conn_vps_folder(conn):
+    if conn.get("vpsFolder"):
+        return conn["vpsFolder"]
+    if conn.get("folder"):
+        return _map_path_to_vps(os.path.expanduser(conn["folder"]))
+    return None
+
+
+def _conn_hosts(conn):
+    return ["local", "vps"] if conn["hosts"] == "both" else [conn["hosts"]]
+
+
+def agent_roster(refresh=False):
+    """Every enabled connection's agents, with what the page needs to draw a
+    row: a key to open it by, the hosts it may run on and its session name."""
+    with _roster_lock:
+        if not refresh and _roster_cache["data"] and \
+                time.time() - _roster_cache["at"] < ROSTER_TTL:
+            return _roster_cache["data"]
+    asked = time.time()
+    with _roster_fetch:
+        # Someone else fetched while we waited: their answer is fresh enough.
+        with _roster_lock:
+            if _roster_cache["data"] and _roster_cache["at"] >= asked:
+                return _roster_cache["data"]
+        return _agent_roster_fetch()
+
+
+def _agent_roster_fetch():
+    conns = [c for c in agent_connections() if c["enabled"]]
+    results = [None] * len(conns)
+
+    def run(i, c):
+        results[i] = agentconn.discover(c)
+    threads = [threading.Thread(target=run, args=(i, c), daemon=True)
+               for i, c in enumerate(conns)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(agentconn.COMMAND_TIMEOUT + 5)
+
+    agents, info, seen_names = [], [], {}
+    for c, res in zip(conns, results):
+        found, err = res if res else ([], "did not answer in time")
+        info.append({"id": c["id"], "name": c["name"], "kind": c["kind"],
+                     "hosts": _conn_hosts(c), "count": len(found), "error": err})
+        for a in found:
+            key = "%s/%s/%s" % (c["id"], a.get("group", ""), a["id"])
+            agents.append({"key": key, "conn": c["id"], "connName": c["name"],
+                           "id": a["id"], "name": a.get("name") or a["id"],
+                           "group": a.get("group", ""), "color": a["color"],
+                           "avatar": a["avatar"], "image": a.get("image", ""),
+                           "displayName": a.get("displayName", "")[:40],
+                           "description": a.get("description") or a.get("domain") or "",
+                           "status": a.get("status", ""),
+                           "attention": a.get("attention", 0),
+                           "hosts": _conn_hosts(c), "_agent": a})
+            seen_names[agents[-1]["name"]] = seen_names.get(agents[-1]["name"], 0) + 1
+    for a in agents:
+        # Two agents with one name (one per client, say) keep apart by group.
+        a["session"] = AGENT_MARK + a["name"] + (
+            " (%s)" % (a["group"] or a["connName"]) if seen_names[a["name"]] > 1 else "")
+    data = {"ok": True, "connections": info, "agents": agents}
+    with _roster_lock:
+        _roster_cache.update(at=time.time(), data=data)
+    return data
+
+
+def _public_roster(data):
+    return {"ok": data["ok"], "connections": data["connections"],
+            "agents": [{k: v for k, v in a.items() if k != "_agent"} for a in data["agents"]]}
+
+
+def agent_open(key, host):
+    """Start the agent `key` as its own session on `host` ("local" or "vps"):
+    a plain shell that cds into the connection's folder and runs its Start
+    with line. The session is named AGENT_MARK + the agent's name, which is
+    how the page keeps it on the agent's row and out of the session lists."""
+    data = agent_roster()
+    a = next((x for x in data["agents"] if x["key"] == key), None)
+    if a is None:
+        data = agent_roster(refresh=True)
+        a = next((x for x in data["agents"] if x["key"] == key), None)
+    if a is None:
+        return {"ok": False, "error": "that agent is not in any connection any more"}
+    if host not in a["hosts"]:
+        return {"ok": False, "error": "this connection does not run on %s" % (
+            "the VPS" if host == "vps" else "this Mac")}
+    conn = next((c for c in agent_connections() if c["id"] == a["conn"]), None)
+    if conn is None:
+        return {"ok": False, "error": "the connection is gone"}
+    try:
+        name = _names().clean_name(a["session"])
+    except _names().BadName as e:
+        return {"ok": False, "error": str(e)}
+    if host == "vps":
+        if not _vps_enabled():
+            return {"ok": False, "error": "no VPS configured"}
+        folder = _conn_vps_folder(conn)
+        if conn["kind"] != "url" and not folder:
+            return {"ok": False, "error": "set the VPS folder for %s in Settings > Agents"
+                    % conn["name"]}
+        try:
+            line = agentconn.launch_line(conn, a["_agent"], folder)
+        except agentconn.ConnError as e:
+            return {"ok": False, "error": str(e)}
+        res = _vps_start(name, False, None)
+        if not (res.get("ok") and res.get("session")):
+            return res
+        status, raw, fail = _vps_call("POST", "/api/terminal/input",
+                                      {"sid": res["session"]["realid"], "data": line + "\r"},
+                                      timeout=15)
+        if fail or not 200 <= status < 300:
+            return {"ok": False, "error": "started the session but could not start the agent "
+                    "(box %s)" % (fail or status), "session": res["session"]}
+        return res
+    folder = os.path.expanduser(conn.get("folder") or "") or terminal_manager.START_DIR
+    try:
+        line = agentconn.launch_line(conn, a["_agent"], folder)
+    except agentconn.ConnError as e:
+        return {"ok": False, "error": str(e)}
+    res = terminal_manager.start_session(
+        name, cwd=folder if os.path.isdir(folder) else None)
+    if not res.get("ok"):
+        return res
+    sname = terminal_manager._sname(res["session"]["id"])
+    terminal_manager._tmux("send-keys", "-t", sname, line, "Enter")
+    res["session"]["host"] = "local"
+    return res
+
+
+def agent_connections_view():
+    """The connections for Settings, tokens left out (only whether one is
+    set), plus a ready-made connection the working folder offers."""
+    conns = agent_connections()
+    view = []
+    for c in conns:
+        v = {k: val for k, val in c.items() if k != "token"}
+        if c["kind"] == "url":
+            v["hasToken"] = bool(c.get("token"))
+        v["vpsFolderShown"] = _conn_vps_folder(c) or ""
+        view.append(v)
+    recipe = agentconn.detect_recipe(terminal_manager.START_DIR)
+    if recipe and any(c.get("folder") and os.path.realpath(os.path.expanduser(c["folder"]))
+                      == os.path.realpath(os.path.expanduser(recipe["folder"]))
+                      and c["kind"] == recipe["kind"] for c in conns):
+        recipe = None
+    return {"ok": True, "connections": view, "recipe": recipe,
+            "custom": isinstance(setup.load_config().get("agentConnections"), list),
+            "kinds": list(agentconn.KINDS)}
+
+
+def save_agent_connections(items):
+    """Store the list from Settings. A url connection whose token field came
+    back empty keeps the token it had."""
+    if not isinstance(items, list) or len(items) > 30:
+        return {"ok": False, "error": "send a list of connections"}
+    old = {c["id"]: c for c in agent_connections()}
+    out = []
+    for item in items:
+        if isinstance(item, dict) and item.get("kind") == "url" and not item.get("token"):
+            prev = old.get(item.get("id"))
+            if prev and prev.get("token"):
+                item = dict(item, token=prev["token"])
+        try:
+            out.append(agentconn.normalise(item, taken={x["id"] for x in out}))
+        except agentconn.ConnError as e:
+            return {"ok": False, "error": "%s: %s" % (
+                (item.get("name") if isinstance(item, dict) else None) or "connection", e)}
+    setup.save_config({"agentConnections": out})
+    with _roster_lock:
+        _roster_cache.update(at=0.0, data=None)
+    return dict(agent_connections_view(), ok=True)
+
+
+def test_agent_connection(item):
+    """Find a connection's agents without saving it, for the Test button."""
+    if isinstance(item, dict) and item.get("kind") == "url" and not item.get("token"):
+        prev = next((c for c in agent_connections() if c["id"] == item.get("id")), None)
+        if prev and prev.get("token"):
+            item = dict(item, token=prev["token"])
+    try:
+        conn = agentconn.normalise(item)
+    except agentconn.ConnError as e:
+        return {"ok": False, "error": str(e)}
+    found, err = agentconn.discover(conn)
+    if err:
+        return {"ok": False, "error": err}
+    sample = found[0] if found else None
+    example = ""
+    if sample is not None:
+        try:
+            example = agentconn.launch_line(conn, sample, "")[len("clear; "):]
+        except agentconn.ConnError as e:
+            return {"ok": False, "error": str(e), "count": len(found)}
+    return {"ok": True, "count": len(found),
+            "agents": [{"id": a["id"], "name": a.get("name"), "group": a.get("group", "")}
+                       for a in found[:40]],
+            "fields": sorted(sample.keys()) if sample else [],
+            "example": example}
 
 
 def _vps_start(name=None, autostart=False, agent=None):
@@ -1227,14 +1465,23 @@ def _type_file_script(path, text):
     q, qt = shlex.quote(path), shlex.quote(tmp)
     # umask 077 only in subshells: set in the shell itself it stayed set for
     # the Claude started next, which then made every file 0600.
-    lines = ["set +o history 2>/dev/null; (umask 077; : > %s)" % qt]
+    lines = [_BASH_ONLY % "set +o history" + "(umask 077; : > %s)" % qt]
     for i in range(0, len(b64), 2000):
         lines.append("printf %%s %s >> %s" % (b64[i:i + 2000], qt))
     lines.append("(umask 077; base64 -d < %s > %s); rm -f %s" % (qt, q, qt))
     return "\n".join(lines) + "\n"
 
 
-def _open_claude_on(path, cd=None):
+# History on/off is a bash `set -o` option. zsh (the Mac's login shell) has
+# no option called "history", and in zsh an unknown option to the special
+# builtin `set` aborts the WHOLE command line, not just itself: 2>/dev/null
+# hides the message, and everything after it - `claude -- "$B"` - silently
+# never runs. A VPS -> Mac handover then left a bare shell at its prompt.
+# So the switch only runs where $BASH_VERSION says the shell is bash.
+_BASH_ONLY = '[ -n "${BASH_VERSION:-}" ] && %s; '
+
+
+def _open_claude_on(path, cd=None, cmd="claude"):
     """The line that reads a brief file into Claude and deletes the file.
 
     Every value is shlex-quoted and nothing is ever interpolated into a
@@ -1246,15 +1493,19 @@ def _open_claude_on(path, cd=None):
     `--` ends Claude's options (its parser honours it, as `claude mcp get --
     --x` shows), so a brief that starts with "-" - front matter, or
     "--dangerously-skip-permissions" steered in by a prompt injection - is
-    always the prompt and never a flag."""
+    always the prompt and never a flag.
+
+    `cmd` is the agent's own command line (agent_spec), so a handover lands
+    on the Claude account the session was started with: for an extra account
+    it carries that account's CLAUDE_CONFIG_DIR, already shell-quoted."""
     q = shlex.quote(path)
-    line = 'B="$(cat %s)"; rm -f %s; set -o history 2>/dev/null; ' % (q, q)
+    line = 'B="$(cat %s)"; rm -f %s; ' % (q, q) + _BASH_ONLY % "set -o history"
     if cd:
         qc = shlex.quote(cd)
-        line += ("if cd %s; then claude -- \"$B\"; else printf '%%s\\n' %s %s; fi"
-                 % (qc, shlex.quote("Mattdaemon: could not open the handover folder:"), qc))
+        line += ("if cd %s; then %s -- \"$B\"; else printf '%%s\\n' %s %s; fi"
+                 % (qc, cmd, shlex.quote("Mattdaemon: could not open the handover folder:"), qc))
     else:
-        line += 'claude -- "$B"'
+        line += '%s -- "$B"' % cmd
     return line + "\r"
 
 
@@ -1669,7 +1920,7 @@ def _pull_box_work(local_cwd, branch, sha):
                 else "diverged"))
 
 
-def _seed_local_session(sid, brief):
+def _seed_local_session(sid, brief, cmd="claude"):
     """Plant the brief on this Mac and open Claude on it.
 
     Same shape as the outbound seed and for the same reason: the text goes to a
@@ -1685,10 +1936,45 @@ def _seed_local_session(sid, brief):
             f.write(brief)
     except OSError as e:
         return {"ok": False, "error": "could not write the brief locally: %s" % e}
-    res = terminal_manager.write_session(sid, _open_claude_on(path))
+    res = terminal_manager.write_session(sid, _open_claude_on(path, cmd=cmd))
     if not (res and res.get("ok")):
         _drop_file(path)
     return res
+
+
+def _local_account_for(box_agent):
+    """(agent name, note) for carrying on a box session on this Mac.
+
+    The box stamps @webagent with what it started (`claude`, or `claude-<id>`
+    for an extra account, ~/.claude-<id> there). The Mac names its accounts
+    the same way (setup.accounts: `claude-<id>`), so the same name is the same
+    account; failing that, one whose label slugs to that id, and the note
+    names the account used. Only when the account is gone from this Mac does
+    it fall back to the main one, and the note says so, so nobody finds their
+    work on the wrong subscription without being told."""
+    name = (box_agent or "").strip().lower()
+    if not name.startswith("claude-"):
+        return "claude", ""
+    tm = terminal_manager or _import_manager()
+    if tm.agent_spec(name) is not None:
+        return name, ""
+    acc_id = name[len("claude-"):]
+    try:
+        accs = setup.accounts()
+    except Exception:
+        accs = []
+    for a in accs:
+        if not a.get("main") and setup._slug(a.get("label", "")) == acc_id \
+                and tm.agent_spec(a["agent"]) is not None:
+            # Matched by its name, not its id: say which one it landed on.
+            return a["agent"], ("The box session ran on Claude account %s; on this "
+                                "Mac it continues on the account named %s (%s), "
+                                "matched by name." % (acc_id.upper(), a.get("label"),
+                                                      a["agent"]))
+    main = next((a.get("label") for a in accs if a.get("main")), "") or "main"
+    return "claude", ("The Claude account it ran on (%s) is not set up on this "
+                      "Mac, so it continues on the main account (%s)."
+                      % (acc_id.upper(), main))
 
 
 def bring_vps_to_local(sid, confirm=False, name=None):
@@ -1763,8 +2049,21 @@ def bring_vps_to_local(sid, confirm=False, name=None):
     if not os.path.isdir(local_cwd):
         return {"ok": False, "error": "%s does not exist on this Mac" % local_cwd}
 
+    # The Claude account the box session was started on, not always the main;
+    # the same fallback as continue-here (an account gone from this Mac, or
+    # one whose folder is missing, continues on the main one, and says so).
+    agent, _projects, account_note = _local_resume_place(sess.get("agent"))
+    spec = terminal_manager.agent_spec(agent) or terminal_manager.agent_spec("claude")
+    # The box's name goes into a brief Claude reads: cleaned the same way as
+    # any name entered here (no hidden tag text, no control characters).
+    try:
+        box_name = terminal_manager.clean_name(sess.get("name") or "session",
+                                               allow_none=False)
+    except terminal_manager.BadName:
+        box_name = "session"
+
     started = terminal_manager.start_session(
-        name or ("%s (VPS handover)" % sess.get("name", "session")),
+        name or ("%s (VPS handover)" % box_name),
         cwd=local_cwd)
     if not (started and started.get("ok") and started.get("session")):
         return {"ok": False, "error": started.get("error") if started
@@ -1776,18 +2075,29 @@ def bring_vps_to_local(sid, confirm=False, name=None):
             "This work was handed over from a session on our VPS (\"%s\").\n\n"
             "On the box it lives at %s; on this Mac it is %s, which is where "
             "you are.\n\nGit: %s\n\nThe brief follows.\n\n---\n\n%s"
-            % (sess.get("name", "session"), vps_cwd, local_cwd, sync, body))
-        seeded = _seed_local_session(new["id"], opening)
+            % (box_name, vps_cwd, local_cwd, sync, body))
+        seeded = _seed_local_session(new["id"], opening, cmd=spec["cmd"])
         if not (seeded and seeded.get("ok")):
             return {"ok": True, "session": new, "cwd": local_cwd, "sync": sync,
                     "briefed": False,
                     "warning": "session started, but the brief did not land"}
+        # It runs that agent now: the rail says so, and the lifeboat brings
+        # it back on the same account.
+        terminal_manager._tmux("set-option", "-t", terminal_manager._sname(new["id"]),
+                               "@webagent", spec["name"])
+        new = dict(new, agent=spec["name"])
     else:
         terminal_manager.write_session(new["id"], "cd %s\r" % shlex.quote(local_cwd))
 
-    return {"ok": True, "session": new, "cwd": local_cwd, "vps_cwd": vps_cwd,
-            "sync": sync, "briefed": bool(body),
-            "pushed": (header.get("PUSHED", "") or "").lower().startswith("y")}
+    out = {"ok": True, "session": new, "cwd": local_cwd, "vps_cwd": vps_cwd,
+           "sync": sync, "briefed": bool(body), "agent": spec["name"],
+           "pushed": (header.get("PUSHED", "") or "").lower().startswith("y")}
+    if body and account_note:
+        # A notice of its own (sticky on the page), never in place of the
+        # "box could not push" one: both are worth reading.
+        out["account_warning"] = account_note
+        out["notices"] = [{"sid": new["id"], "name": box_name, "text": account_note}]
+    return out
 
 
 # ── First-run setup ────────────────────────────────────────────────────────
@@ -2247,9 +2557,27 @@ _INPUT_BATCH_BYTES = 64 * 1024
 _INPUT_GAP_MS = 6                # how far apart the box writes them
 _INPUT_IDLE_S = 30.0             # a quiet worker thread lets go after this
 _ENGINE_EPOCH = os.urandom(6).hex()    # names this engine's resize viewer
+# Ctrl-C keeps what it means on a tty: typing that has not gone out yet is
+# thrown away (and the page is told), and the Ctrl-C itself goes next, right
+# after whatever batch is already on its way - never ahead of it, since that
+# batch may be the very command it is meant to stop. Esc and Ctrl-D are
+# ordinary keys and keep their place (vim's `ihello<Esc>`, Esc before a
+# queued prompt).
+_INTERRUPT = "\x03"
 _SGR_SEQ = re.compile(r"^(?:\x1b\[<\d+;\d+;\d+[Mm])+$")
 _SGR_REPORT = re.compile(r"\x1b\[<(\d+);\d+;\d+([Mm])")
 _WHEEL_MERGE_MAX = 120
+_PASTE_CHARS = 16               # an unmarked chunk longer than this is a paste
+
+
+def _typed_keys(keys, data):
+    """How many typed keys the page says a chunk is (its `keys` field, set
+    when it joined single keys typed while a request was out), or 0."""
+    try:
+        n = int(keys or 0)
+    except (TypeError, ValueError):
+        return 0
+    return n if 1 < n <= len(data) else 0
 
 
 def _mouse_kind(data):
@@ -2267,6 +2595,11 @@ def _mouse_kind(data):
     if b & 32 and not b & 64 and len(reps) == 1:
         return ("motion", b)
     return None
+
+
+def _is_interrupt(data):
+    """A chunk that is only Ctrl-C (one or a few presses)."""
+    return bool(data) and len(data) <= 8 and all(c == _INTERRUPT for c in data)
 
 
 def _is_report(data):
@@ -2334,15 +2667,22 @@ class _VpsInput:
         for item in dropped:
             _settle(item, False, "the session has ended")
 
-    def put(self, data, waiter=None):
+    def put(self, data, waiter=None, keys=None):
         kind = None if waiter else _mouse_kind(data)
+        if kind is None and waiter is None and _typed_keys(keys, data) > 1:
+            # Single keys the page joined while its request was out: typing,
+            # counted as keys (only ever read for the Ctrl-C notice).
+            kind = ("keys", _typed_keys(keys, data))
+        if waiter is None and _is_interrupt(data):
+            return self._put_interrupt(data)
         with self.cv:
             if self.closed:
                 _settle([None, data, waiter], False, "the session has ended")
                 return (1, "the session has ended")
             self.stats["chunks"] += 1
             last = self.q[-1] if self.q else None
-            if kind and last is not None and last[0] == kind and (
+            if (kind and kind[0] in ("motion", "wheel") and last is not None
+                    and last[0] == kind) and (
                     kind[0] == "motion"
                     or last[1].count("\x1b[<") + data.count("\x1b[<") <= _WHEEL_MERGE_MAX):
                 # Waiting behind something already: only the newest pointer
@@ -2359,12 +2699,72 @@ class _VpsInput:
             note, self.unreported = self.unreported, None
         return note
 
+    def _put_interrupt(self, data):
+        """Ctrl-C: drop what is queued and not yet sent, then queue the Ctrl-C
+        first in line. A batch already in a request is left alone: the worker
+        sends the Ctrl-C only once that one has resolved, so it never overtakes
+        it and the box never writes it into the middle of it."""
+        with self.cv:
+            if self.closed:
+                return (1, "the session has ended")
+            self.stats["chunks"] += 1
+            # Earlier Ctrl-Cs still waiting stay, in order: pressed twice to
+            # quit Claude, it must arrive twice. The engine's own typing (with
+            # a waiter) stays too. Only the user's ordinary typing goes.
+            intr = [it for it in self.q if it[0] == ("interrupt",)]
+            dropped = [it for it in self.q if it[2] is None and it[0] != ("interrupt",)]
+            kept = [it for it in self.q if it[2] is not None]
+            self.q.clear()
+            self.q.extend(intr)
+            self.q.append([("interrupt",), data, None])
+            self.q.extend(kept)
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, daemon=True,
+                                               name="vps-input " + self.sid)
+                self.thread.start()
+            self.cv.notify_all()
+            note, self.unreported = self.unreported, None
+        typed = [it for it in dropped if not _is_report(it[1])]
+        if typed:
+            # Counted as what was typed, not as characters or chunks (r5 R5-6):
+            # one key is one (an arrow's escape sequence included), keys the
+            # page joined are as many keys as it says, and a paste is only a
+            # bracketed paste or one chunk longer than _PASTE_CHARS.
+            keys = pastes = 0
+            for kind, data, _ in typed:
+                if kind and kind[0] == "keys":
+                    keys += kind[1]
+                elif data.startswith("\x1b[200~") or len(data) > _PASTE_CHARS:
+                    pastes += 1
+                elif data.startswith("\x1b") or len(data) == 1:
+                    keys += 1
+                else:
+                    keys += len(data)
+            parts = []
+            if keys:
+                parts.append("%d queued key%s" % (keys, "" if keys == 1 else "s"))
+            if pastes:
+                parts.append("%d queued paste%s" % (pastes, "" if pastes == 1 else "s"))
+            n = keys + pastes
+            self.stats["discarded"] = self.stats.get("discarded", 0) + n
+            ev = {"type": "input-failed", "count": n, "discarded": True,
+                  "uncertain": False,
+                  "error": "%s %s discarded by Ctrl-C"
+                           % (" and ".join(parts), "was" if n == 1 else "were")}
+            _vps_notify(self.sid, ev)
+        return note
+
     def _take(self):
-        """What goes in the next request (called with the lock held)."""
+        """What goes in the next request (called with the lock held). A Ctrl-C
+        always travels alone."""
+        if self.q and self.q[0][0] == ("interrupt",):
+            return [self.q.popleft()]
         if not _vps_batch_ok():
             return [self.q.popleft()]
         out, size = [], 0
         while self.q and len(out) < _INPUT_BATCH_MAX:
+            if self.q[0][0] == ("interrupt",):
+                break
             n = len(self.q[0][1].encode("utf-8", "replace"))
             if out and size + n > _INPUT_BATCH_BYTES:
                 break
@@ -2394,8 +2794,9 @@ class _VpsInput:
                     self.busy = False
                 continue
             self.held = self.stale = False
+            once = batch[0][0] == ("interrupt",)
             try:
-                ok, err, sure = self._deliver([d for _, d, _ in batch])
+                ok, err, sure = self._deliver([d for _, d, _ in batch], once=once)
             except Exception as e:      # never let the worker die with keys queued
                 ok, err, sure = False, "the engine failed to send it (%s)" % e, True
             behind = []
@@ -2416,10 +2817,19 @@ class _VpsInput:
             # What the page is told counts typing; a lost pointer or focus
             # report is nothing anyone would miss.
             typed = [d for _, d, _ in batch + behind if not _is_report(d)]
-            if typed:
+            if typed and once:
+                # Said plainly: the interrupt itself is what may be missing.
+                after = len(typed) - 1
+                msg = ("Ctrl-C did not reach the session (%s)" if sure
+                       else "Ctrl-C may not have arrived (%s)") % err
+                if after:
+                    msg += "; %d key%s typed after it %s not sent" % (
+                        after, "" if after == 1 else "s", "was" if after == 1 else "were")
+                self._report(len(typed), msg, uncertain=not sure, plain=True)
+            elif typed:
                 self._report(len(typed), err, uncertain=not sure)
 
-    def _deliver(self, chunks):
+    def _deliver(self, chunks, once=False):
         """(ok, error, sure): sure is False when a request went out and its
         answer never came, so the box may have written the keys after all.
 
@@ -2431,7 +2841,17 @@ class _VpsInput:
         middle of a word after a silent network drop: "abdef" for "abcdef".
         The page is told once that the box is slow (input-failed, held), and
         only after _INPUT_HOLD_S does the batch go, taking the keys behind it
-        along (self.held)."""
+        along (self.held).
+
+        once=True is a Ctrl-C. It is held and retried with its own number
+        like any batch: the box writes a number once, so a resend can never
+        be a second Ctrl-C (two quit Claude), and nothing with a higher number
+        - the keys typed after it, a fence - goes until the box has answered
+        for it or it has been given up. It used to be sent once and then
+        fenced at once: a Ctrl-C held over 2 s in the tunnel was overtaken by
+        the fence or the next keys on another connection, and the box dropped
+        it as a repeat when it turned up (r5 R1). To an older box, without
+        numbers, a Ctrl-C that may have gone out is never sent again."""
         self.seq += 1
         seq = self.seq
         # When this batch was first sent. The box refuses a batch from another
@@ -2451,6 +2871,10 @@ class _VpsInput:
             pending = pending[done:]
             if res.get("ok") and not pending:
                 self.fence_until = 0.0 if not maybe_sent else self.fence_until
+                if told:
+                    # The page shows "your typing is waiting" for as long as
+                    # it is held (r5 R5-2): this is what clears it.
+                    _vps_notify(self.sid, {"type": "input-delivered", "held": True})
                 return True, None, True
             if res.get("ok"):
                 continue
@@ -2464,8 +2888,9 @@ class _VpsInput:
                         told = True
                         typed = [d for d in pending if not _is_report(d)]
                         if typed:
-                            self._report(len(typed), "the box has not answered yet; "
-                                         "still trying, and what you type next waits for it",
+                            self._report(len(typed), "the box has not answered %syet; "
+                                         "still trying, and what you type next waits for it"
+                                         % ("for Ctrl-C " if once else ""),
                                          uncertain=True, held=True)
                     with self.cv:
                         self.cv.wait(delay)
@@ -2524,14 +2949,16 @@ class _VpsInput:
         with self.cv:
             self.cv.wait(1.0)
 
-    def _report(self, count, err, uncertain=False, held=False):
+    def _report(self, count, err, uncertain=False, held=False, plain=False):
         if not held:
             self.stats["failed"] += count
-        if uncertain and not held:
+        if uncertain and not held and not plain:
             err = "%s; it may still have arrived" % err
         ev = {"type": "input-failed", "count": count, "error": err, "uncertain": uncertain}
         if held:
             ev["held"] = True
+        if plain:
+            ev["interrupt"] = True        # the page shows the text as it is
         if not _vps_notify(self.sid, ev) and not held:
             with self.cv:
                 prev = self.unreported[0] if self.unreported else 0
@@ -2554,8 +2981,9 @@ def _vps_batch_ok():
     return time.time() - _vps_batch_missing["since"] > _VPS_RECHECK_S
 
 
-def _vps_input(full_sid, data):
-    """Queue typing for a vps: pane; the answer the page gets at once."""
+def _vps_input(full_sid, data, keys=None):
+    """Queue typing for a vps: pane; the answer the page gets at once.
+    keys: how many typed keys the page joined into this chunk, if it did."""
     if not full_sid[len(SID_VPS_PREFIX):]:
         return {"ok": False, "error": "no such session"}
     if not isinstance(data, str) or not data:
@@ -2564,7 +2992,7 @@ def _vps_input(full_sid, data):
         q = _vps_inputs.get(full_sid)
         if q is None or q.closed:
             q = _vps_inputs[full_sid] = _VpsInput(full_sid)
-    note = q.put(data)
+    note = q.put(data, keys=keys)
     res = {"ok": True, "queued": True}
     if note:
         res.update(undelivered=note[0], error=note[1])
@@ -3187,10 +3615,16 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if not raw:
             return {}
         try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
             self.send_error(400, "Invalid JSON")
             return None
+        # Every route reads its fields with data.get(...): a list, a number or
+        # a string is a bad request, not a crash in the handler.
+        if not isinstance(data, dict):
+            self._json(400, {"ok": False, "error": "the body must be a JSON object"})
+            return None
+        return data
 
     # ── GET ──
 
@@ -3208,6 +3642,15 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._serve_static(path[len("/static/"):])
             return
 
+        # The AI-Hub agents for the sidebar's Agents panel, from the box.
+        if path == "/api/agents/roster":
+            qs = parse_qs(urlparse(self.path).query)
+            self._json(200, _public_roster(agent_roster(qs.get("refresh", ["0"])[0] == "1")))
+            return
+        if path == "/api/agents/connections":
+            self._json(200, agent_connections_view())
+            return
+
         if path == "/api/window/port":
             qs = parse_qs(urlparse(self.path).query)
             self._json(200, window_port(qs.get("sid", [""])[0]))
@@ -3221,6 +3664,13 @@ class TerminalHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/update/box":
             self._json(200, box_version())
+            return
+        # The status hooks in ~/.claude against the ones this app carries.
+        if path == "/api/hooks/status":
+            try:
+                self._json(200, hookinstall.status(HOOKS_SRC))
+            except Exception as e:
+                self._json(200, {"state": "error", "error": str(e)})
             return
 
         if path == "/api/setup/state":
@@ -3662,6 +4112,21 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if data is None:
             return  # _read_json_body already sent a 400
 
+        if path == "/api/agents/connections":
+            self._json(200, save_agent_connections(data.get("connections")))
+            return
+        if path == "/api/agents/test":
+            self._json(200, test_agent_connection(data.get("connection")))
+            return
+        if path == "/api/agents/open":
+            if self._blocked_by_setup():
+                return
+            res = agent_open(str(data.get("key") or ""), data.get("host"))
+            if res.get("ok") and res.get("session", {}).get("host") == "vps":
+                _vps_snap_add([res["session"]])
+            self._json(200 if res.get("ok") else 400, res)
+            return
+
         # ── setup ──
         # These are the only POSTs that work before setup is finished; they are
         # what finishes it.
@@ -3676,6 +4141,13 @@ class TerminalHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/update/ack":
             self._json(200, updater.ack_updated())
+            return
+        # Only ever on the user's click (Settings > Update hooks): backs up,
+        # installs, reports. A hook the user changed needs force=true.
+        if path == "/api/hooks/update":
+            res = hookinstall.update(HOOKS_SRC, force=data.get("force") is True)
+            self._json(200 if res.get("ok") else 409 if (res.get("needsForce") or res.get("busy"))
+                       else 500, res)
             return
         # A bug report works before setup too: a broken first run is exactly
         # the kind of thing worth hearing about.
@@ -3948,7 +4420,7 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/terminal/input":
                 # Answered at once; one worker per session forwards it in order.
-                self._json(200, _vps_input(raw_sid, data.get("data", "")))
+                self._json(200, _vps_input(raw_sid, data.get("data", ""), data.get("keys")))
                 return
             if path == "/api/terminal/resize":
                 self._json(200, _vps_resize(raw_sid, data.get("cols", 80),
@@ -4037,8 +4509,9 @@ _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 # listener, and force=1 sends the update and sign-in checks out.
 _STATE_GETS = frozenset(("/api/window/port", "/api/terminal/stream",
                          "/api/terminal/stream-multi", "/api/update/status",
-                         "/api/update/box",
-                         "/api/setup/state"))
+                         "/api/update/box", "/api/hooks/status",
+                         "/api/setup/state", "/api/agents/roster",
+                         "/api/agents/connections"))
 
 
 def _host_name(value):
@@ -4193,7 +4666,10 @@ def _mirror_once():
         local_cwd = _map_path_from_vps(ccwd)
         if not local_cwd or not os.path.isdir(local_cwd):
             continue                # no folder here to continue it in
-        dest_dir = os.path.expanduser("~/.claude/projects/" + _project_slug(local_cwd))
+        # Where the account it will continue on looks for it: an extra
+        # account's own projects folder unless that links back to the main one.
+        _agent, projects, _note = _local_resume_place(s.get("agent", ""))
+        dest_dir = os.path.join(projects, _project_slug(local_cwd))
         dest = os.path.join(dest_dir, cid + ".jsonl")
         # A file that is not exactly what we last wrote has been written to on
         # this Mac (a `claude --resume` here appends to the same file). Never
@@ -4206,12 +4682,20 @@ def _mirror_once():
             # so it is ours to refresh), or one we never mirrored, in which
             # case a file already there is somebody else's.
             clobber_risk = before is not None and not mirrored_before
-        remote = "%s/.claude/projects/%s/%s.jsonl" % (
-            _VPS_HOME, _project_slug(ccwd), cid)
-        # A long conversation is megabytes; give it more than a control call.
-        data = _vps_get_bytes("/api/terminal/file?path=" + urllib.request.quote(remote),
-                              timeout=60)
-        if not data or data.lstrip()[:1] != b"{" or b'"error"' in data[:40]:
+        # A session on an extra account keeps its transcript in that
+        # account's folder on the box (~/.claude-<id>); the main one's is the
+        # fallback (an account folder that links projects back to it).
+        data = None
+        for cfg_dir in _box_config_dirs(s.get("agent", "")):
+            remote = "%s/%s/projects/%s/%s.jsonl" % (
+                _VPS_HOME, cfg_dir, _project_slug(ccwd), cid)
+            # A long conversation is megabytes; give it more than a control call.
+            data = _vps_get_bytes("/api/terminal/file?path=" + urllib.request.quote(remote),
+                                  timeout=60)
+            if data and data.lstrip()[:1] == b"{" and b'"error"' not in data[:40]:
+                break
+            data = None
+        if not data:
             continue
         os.makedirs(dest_dir, exist_ok=True)
         # The fetch can take a minute, and a session continued here in the
@@ -4233,8 +4717,7 @@ def _mirror_once():
                           "local_stamp": _file_stamp(dest)})
                 _mirror[real] = e
                 continue
-        aside = dest + ".from-vps"
-        os.replace(tmp, aside)
+        aside = _keep_aside(tmp, dest)
         with _mirror_lock:
             if real in _mirror:
                 _mirror[real].update({"continued_locally": True,
@@ -4258,6 +4741,83 @@ def _mirror_once():
                 ghost["gone_at"] = now
                 _mirror[real] = ghost
         _save_mirror()
+
+
+def _box_config_dirs(agent):
+    """The box's Claude folders a session's transcript may be in, best first:
+    `.claude-<id>` for an extra account (claude-<id>), then `.claude`."""
+    m = re.fullmatch(r"claude-([a-z0-9][a-z0-9-]{0,19})", (agent or "").strip().lower())
+    return ([".claude-" + m.group(1)] if m else []) + [".claude"]
+
+
+_missing_acct_logged = set()     # (agent, folder) already logged as missing
+
+
+def _local_resume_place(box_agent):
+    """(agent, projects folder, note) for continuing a box session on this Mac.
+
+    `claude --resume` looks for the transcript in <CLAUDE_CONFIG_DIR>/projects,
+    so the mirror must write it exactly there for the account the session
+    will continue on. For the main account that is ~/.claude/projects; for an
+    extra one it is <account dir>/projects, followed through the link to the
+    main folder when Settings made one (os.path.realpath), and the account's
+    own folder when it has one. An extra account whose folder is gone from
+    this Mac cannot be resumed on at all (Claude would start signed out in an
+    empty folder), so it falls back to the main account, and the note says so.
+    """
+    agent, note = _local_account_for(box_agent)
+    main_projects = os.path.join(os.path.expanduser(setup.MAIN_DIR), "projects")
+    if agent == "claude" or not agent.startswith("claude-"):
+        return agent, main_projects, note
+    try:
+        acc = setup.account_for_agent(agent)
+    except Exception:
+        acc = None
+    acc_dir = (acc or {}).get("dir") or ""
+    if not acc_dir or not os.path.isdir(acc_dir):
+        label = (acc or {}).get("label") or agent
+        warn = ("The folder of Claude account %s (%s) is missing on this Mac, so the "
+                "session continues on the main account instead."
+                % (label, acc_dir or "no folder set"))
+        # The mirror asks every pass (once a minute): logged once per account
+        # and folder for the life of the app, not every time.
+        key = (agent, acc_dir)
+        if key not in _missing_acct_logged:
+            _missing_acct_logged.add(key)
+            print("lifeboat: %s" % warn, file=sys.stderr, flush=True)
+        return "claude", main_projects, (note + " " + warn).strip()
+    return agent, os.path.realpath(os.path.join(acc_dir, "projects")), note
+
+
+def _keep_aside(tmp, dest):
+    """Move the box's copy in `tmp` beside `dest` under a name nothing has:
+    `<dest>.from-vps`, then `.from-vps.2`, `.3`... An earlier copy kept aside
+    is the box's side of an earlier divergence and is never overwritten. A
+    hard link claims the name atomically (it fails on a name that exists,
+    where a rename would replace it), then the temp file goes. Returns the
+    path used."""
+    n = 1
+    while True:
+        aside = dest + ".from-vps" + ("" if n == 1 else ".%d" % n)
+        try:
+            os.link(tmp, aside)
+        except FileExistsError:
+            n += 1
+            continue
+        except OSError:
+            # No hard links here: claim the name with O_EXCL and copy into it.
+            try:
+                fd = os.open(aside, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                n += 1
+                continue
+            with os.fdopen(fd, "wb") as out, open(tmp, "rb") as src:
+                shutil.copyfileobj(src, out)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return aside
 
 
 def _file_stamp(path):
@@ -4311,7 +4871,9 @@ def _continue_vps_here(realid):
             return {"ok": False, "error": "that conversation is already continued on this Mac"}
         _mirror[realid].update({"continued_locally": True, "continued_at": time.time()})
         _save_mirror()
-    agent = "claude"
+    # The account the box session was started on (its @webagent, kept in
+    # the mirror entry), falling back to the main one only when it is gone.
+    agent, _projects, note = _local_resume_place(e.get("agent"))
     res = terminal_manager.start_session(
         (e.get("name") or "VPS session") + " (from VPS)",
         cwd=e.get("local_cwd"), autostart=True, agent=agent,
@@ -4328,6 +4890,8 @@ def _continue_vps_here(realid):
                 _mirror[realid].pop("continued_locally", None)
                 _mirror[realid].pop("continued_at", None)
         _save_mirror()
+    if res.get("ok") and note:
+        res = dict(res, warning=note, warning_name=e.get("name") or "VPS session")
     return res
 
 
@@ -4387,6 +4951,13 @@ def lifeboat_restore(sids, dismiss=False):
             res = _continue_vps_here(real)
             if res.get("ok"):
                 out["moved"][SID_VPS_PREFIX + real] = res["session"]["id"]
+                if res.get("warning"):
+                    # Named: with several restored at once, which one moved
+                    # to another account is the whole point of the warning.
+                    nm = res.get("warning_name") or "VPS session"
+                    out.setdefault("warnings", []).append('"%s": %s' % (nm, res["warning"]))
+                    out.setdefault("notices", []).append(
+                        {"sid": res["session"]["id"], "name": nm, "text": res["warning"]})
             else:
                 out["failed"].append({"sid": SID_VPS_PREFIX + real,
                                       "error": res.get("error", "")})
@@ -5095,6 +5666,14 @@ def main():
     _start_vps_poller()
     _start_lifeboat()
     bugreport.start_background_flush()
+    # Said once, never acted on: updating the hooks is the user's click.
+    try:
+        hs = hookinstall.status(HOOKS_SRC)
+        print("Status hooks: %s%s" % (hs["state"].replace("_", " "),
+                                       "" if hs["state"] == "up_to_date"
+                                       else " (Settings > About & updates)"))
+    except Exception as e:
+        print("Status hooks: could not check (%s)" % e)
 
     if setup.is_complete():
         print(f"Working directory: {os.environ['TERMINAL_HOME']}")

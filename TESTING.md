@@ -33,7 +33,7 @@ It takes a few minutes (most of it is building the app). If macOS asks whether
 
 What `--go` does:
 
-- builds the app as **v0.3.90**. That is lower than the coming 0.4.0 on
+- builds the app as **v0.3.91**. That is lower than the coming 0.4.0 on
   purpose: when 0.4.0 is released, the app still offers it to you as an update;
 - checks the build is signed with your certificate, and that your current app
   would accept it;
@@ -49,7 +49,7 @@ What `--go` does:
 Then restart your Claude Code sessions once, so they pick up the new hooks.
 
 Check it worked: the version label at the bottom of the sidebar says
-**v0.3.90**.
+**v0.3.91**.
 
 ## 2. What to try
 
@@ -96,7 +96,7 @@ That does three things, then starts Mattdaemon again:
   keeps a copy of the file as it was just before, in the backup folder.
 
 Nothing is deleted: the test build becomes the app's kept copy ("Return to
-v0.3.90" in Settings), and the newer hook files are moved into the backup
+v0.3.91" in Settings), and the newer hook files are moved into the backup
 folder, each rollback into a folder of its own. Restart your Claude Code
 sessions afterwards.
 

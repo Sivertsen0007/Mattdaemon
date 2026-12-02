@@ -103,6 +103,22 @@
     border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.5);font-family:'JetBrains Mono',monospace;
     opacity:0;transition:opacity .18s;pointer-events:none;max-width:70vw;text-align:center}
   .toast.show{opacity:1}
+  /* Sticky notices: things that must not fade before they are read (a session
+     continued on another Claude account, broken status hooks). Bottom right,
+     above the toast, clear of the sidebar; each stays until dismissed. */
+  .notes{position:fixed;right:16px;bottom:64px;z-index:125;display:flex;flex-direction:column;
+    gap:8px;width:min(440px,calc(100vw - 32px));pointer-events:none}
+  .note{pointer-events:auto;display:flex;gap:10px;align-items:flex-start;background:#1b1810;
+    border:1px solid #4a3f22;border-left:3px solid #d9b35c;color:var(--ink);border-radius:8px;
+    font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5;padding:10px 12px;
+    box-shadow:0 8px 24px rgba(0,0,0,.5);overflow-wrap:anywhere}
+  .note.bad{background:#1f1113;border-color:#5a2a2d;border-left-color:var(--red)}
+  .note .note-text{flex:1;min-width:0}
+  .note .note-title{font-weight:600;margin-bottom:2px}
+  .note .note-acts{display:flex;flex-direction:column;gap:6px;flex:none}
+  .note button{background:transparent;border:1px solid var(--border);border-radius:5px;color:var(--ink);
+    font:inherit;font-size:11px;padding:2px 8px;cursor:pointer;white-space:nowrap}
+  .note button:hover{background:#2a2a2e}
 
   /* ---- bug report (top right button + form; see "bug reports" in the script) ---- */
   .term-head .bug-btn{padding:4px 9px}
@@ -269,6 +285,36 @@
     font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
     color:#54545a;font-family:'JetBrains Mono',monospace;user-select:none}
   .sess-section:first-child{padding-top:2px}
+  /* every section folds, like a folder; shut, it shows its sessions' dots */
+  .sess-section.fold{cursor:pointer}
+  .sess-section.fold:hover{color:var(--inkMute)}
+  .sess-section .sec-caret{flex:none;width:8px;font-size:7px;transition:transform .12s;transform:rotate(90deg)}
+  .sess-section.shut .sec-caret{transform:none}
+  .sess-section .mini{display:flex;gap:3px;align-items:center}
+  .sess-section .mini .sdot{width:6px;height:6px;border-radius:50%;flex:none;box-shadow:none}
+  .sess-section .sec-count{flex:none;letter-spacing:0;font-weight:500;color:var(--inkDim)}
+  /* Agents: one row per AI-Hub agent; its dot is its session's, if it runs */
+  .sess-section.sub{padding:8px 6px 2px 10px;font-size:9.5px;letter-spacing:.1em;color:#4a4a50}
+  .ag-client{font:500 10px 'JetBrains Mono',monospace;color:var(--inkDim);padding:6px 10px 2px}
+  .sess.ag-row{padding:6px 10px}
+  .sess.ag-row .sdot.ag-off{background:transparent;box-shadow:inset 0 0 0 1.3px #45454b}
+  .sess.ag-row .ag-av{width:22px;height:22px;border-radius:99px;flex:none;color:#fff;display:flex;
+    align-items:center;justify-content:center;font:600 9px 'Inter',sans-serif;overflow:hidden}
+  .ag-av img{width:100%;height:100%;object-fit:cover;display:block}
+  #agentCtx .ag-who{display:flex;align-items:center;gap:10px;padding:8px 10px 9px;border-bottom:1px solid var(--border);margin-bottom:4px}
+  #agentCtx .ag-who .ag-av{width:38px;height:38px;border-radius:99px;flex:none;overflow:hidden;color:#fff;
+    display:flex;align-items:center;justify-content:center;font:600 13px 'Inter',sans-serif}
+  #agentCtx .ag-who b{display:block;font:600 13px 'Inter',sans-serif;color:var(--ink)}
+  #agentCtx .ag-who span{display:block;font-size:11px;color:var(--inkDim);margin-top:1px}
+  .sess.ag-row.busy{opacity:.55;pointer-events:none}
+  .sess.ag-row .ag-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .sess.ag-row .ag-txt .sname{flex:none}
+  .sess.ag-row .ag-sub{font:400 10.5px 'Inter',sans-serif;color:var(--inkDim);overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap}
+  .sess.ag-row.wants .ag-sub{color:#d9a19d}
+  .ag-attn,.sess-section .sec-alert{flex:none;min-width:16px;height:16px;padding:0 5px;border-radius:99px;
+    background:var(--red);color:#fff;font:600 10px/16px 'Inter',sans-serif;text-align:center;letter-spacing:0;
+    text-transform:none;box-sizing:border-box}
   .sess-section .sec-host{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .sess-section .sec-note{text-transform:none;letter-spacing:0;color:var(--stOffline);
     font-weight:500;font-size:10px}
@@ -390,6 +436,17 @@
     border-radius:7px;color:var(--ink);font-family:'JetBrains Mono',monospace;font-size:12.5px;
     padding:9px 11px;outline:none}
   .field textarea{resize:vertical;min-height:64px;line-height:1.5}
+  .field select{flex:1;min-width:0;background:#0b0b0c;border:1px solid var(--border);color:var(--ink);
+    border-radius:6px;padding:8px 9px;font:12px 'JetBrains Mono',monospace}
+  .field code{font:11px 'JetBrains Mono',monospace;color:var(--inkMute)}
+  .ag-check{display:flex !important;align-items:center;gap:8px;text-transform:none !important;
+    letter-spacing:0 !important;font-size:12px !important;color:var(--inkMute) !important;cursor:pointer}
+  .field .ag-check input{flex:none;width:14px;height:14px;padding:0;margin:0}
+  .ag-form{border:1px solid var(--border);border-radius:8px;padding:14px;margin-top:10px}
+  .ag-result{font-size:11.5px;color:var(--inkMute);margin-top:10px;line-height:1.55;white-space:pre-wrap;
+    font-family:'JetBrains Mono',monospace}
+  .ag-result.good{color:var(--stIdle)} .ag-result.bad{color:var(--stAttention)}
+  .ag-recipe{border-color:#3a3a2a !important;background:#14140f}
   .field input:focus,.field textarea:focus{border-color:#45454b}
   .field .hint{font-size:11px;color:var(--inkDim);margin-top:6px;line-height:1.5}
 
@@ -450,6 +507,21 @@
     box-shadow:0 0 6px rgba(217,179,92,.55);font-style:normal}
   .has-update .ver-dot{display:inline-block}
   .set-nav .ver-dot{margin-left:7px;vertical-align:1px}
+  /* The status hooks are out of date: the same small dot, unless an app
+     update already shows one (one dot, never two). */
+  .hooks-dot{display:none;width:6px;height:6px;border-radius:50%;background:var(--brass);
+    box-shadow:0 0 6px rgba(217,179,92,.55);font-style:normal}
+  .hooks-stale:not(.has-update) .hooks-dot{display:inline-block}
+  /* A broken settings.json means no status dots at all: a red dot that shows
+     even next to an update dot, and words on the label, not just a dot. */
+  .hooks-broken .hooks-dot{display:inline-block;background:var(--red);width:7px;height:7px;
+    box-shadow:0 0 7px rgba(255,95,87,.7)}
+  .hooks-warn{display:none;font-style:normal;color:var(--red);font-weight:600}
+  .hooks-broken .hooks-warn{display:inline}
+  .ver-label.hooks-broken{color:var(--red)}
+  .set-nav .hooks-dot{margin-left:7px;vertical-align:1px}
+  .hk-list{margin:0 0 4px;padding-left:16px;font-size:12px;line-height:1.55;color:var(--inkMute)}
+  .hk-restart{margin-top:9px;font-size:12.5px;color:var(--ink);font-weight:600}
 
   .sheet .card.set-card{max-width:780px;height:min(620px,calc(100vh - 52px))}
   .set-wrap{flex:1;min-height:0;display:flex;border-top:1px solid var(--border)}
@@ -748,7 +820,7 @@
         <button class="tb-btn sb-reconnect" id="btnReload">&#8635; Reconnect</button>
         <button class="tb-btn gear" id="btnSettings" title="Settings - folder, Claude account, VPS">&#9881;</button>
       </div>
-      <button class="ver-label" id="verLabel" title="Mattdaemon version - About &amp; updates"><span id="verText">v</span><i class="ver-dot"></i></button>
+      <button class="ver-label" id="verLabel" title="Mattdaemon version - About &amp; updates"><span id="verText">v</span><i class="ver-dot"></i><i class="hooks-dot" title="Status hooks out of date"></i><i class="hooks-warn">status dots off</i></button>
     </aside>
 
     <!-- terminal -->
@@ -1044,8 +1116,9 @@
 
     <div class="set-wrap">
       <nav class="set-nav" id="setNav">
-        <button data-pane="about" class="on">About &amp; updates<i class="ver-dot"></i></button>
+        <button data-pane="about" class="on">About &amp; updates<i class="ver-dot"></i><i class="hooks-dot"></i></button>
         <button data-pane="accounts">Accounts</button>
+        <button data-pane="agents">Agents</button>
         <button data-pane="vps">VPS</button>
         <button data-pane="advanced">Advanced</button>
       </nav>
@@ -1070,6 +1143,10 @@
               <span class="upd-when" id="updWhen"></span>
             </div>
             <div class="upd-result" id="updResult" aria-live="polite"></div>
+          </div>
+          <div class="sect" id="setHooksSect">
+            <h4>Status hooks</h4>
+            <div class="upd-result" id="hooksResult" aria-live="polite"></div>
           </div>
           <div class="sect" id="setRollbackSect" style="display:none">
             <h4>Previous version</h4>
@@ -1106,6 +1183,67 @@
                   <input id="setAccName" spellcheck="false" autocomplete="off" placeholder="e.g. DT" maxlength="20">
                   <button class="btn-primary" id="setAccCreate">Add and sign in</button>
                 </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Agents -->
+        <section class="set-pane" data-pane="agents">
+          <div class="sect">
+            <h4>Agent connections</h4>
+            <div class="hint" style="margin:-4px 0 12px">Where the sidebar's Agents come from, and how each one starts.
+              A connection finds agents, and starts one by typing its <b>Start with</b> line into a new session on this Mac or the VPS.</div>
+            <div id="agRecipe"></div>
+            <div class="acc-list" id="agConnList"></div>
+            <button class="btn-ghost" id="agAddBtn" style="margin-top:8px">+ Add connection</button>
+            <div class="foldout" id="agForm">
+              <div class="ag-form">
+                <div class="field"><label>Name</label>
+                  <div class="fline"><input id="agName" spellcheck="false" autocomplete="off" maxlength="40" placeholder="e.g. My agents"></div></div>
+                <div class="field"><label>Runs on</label>
+                  <div class="fline"><select id="agHosts">
+                    <option value="local">This Mac</option><option value="vps">VPS</option><option value="both">Both - you pick each time</option>
+                  </select></div></div>
+                <div class="field"><label>Find agents</label>
+                  <div class="fline"><select id="agKind">
+                    <option value="claude">Claude Code agents (.claude/agents)</option>
+                    <option value="pattern">Folder pattern</option>
+                    <option value="command">Command that lists them (JSON)</option>
+                    <option value="url">Address that lists them (JSON)</option>
+                  </select></div></div>
+                <div class="field" data-kinds="claude pattern command"><label>Folder</label>
+                  <div class="fline"><input id="agFolder" spellcheck="false" autocomplete="off" placeholder="~/Documents/my-project"></div>
+                  <div class="hint" data-kinds="claude">Agents in <code>&lt;folder&gt;/.claude/agents/*.md</code>.</div>
+                  <div class="hint" data-kinds="command">The command runs in this folder, and so does every agent's session.</div></div>
+                <div class="field" data-kinds="claude"><label class="ag-check"><input type="checkbox" id="agHome"> Also my personal agents in ~/.claude/agents</label></div>
+                <div class="field" data-kinds="pattern"><label>Pattern</label>
+                  <div class="fline"><input id="agPattern" spellcheck="false" autocomplete="off" placeholder="agents/*   or   clients/*/agents/*"></div>
+                  <div class="hint">Inside the folder. Each match is one agent; the name is the first heading of its file.</div></div>
+                <div class="field" data-kinds="pattern"><label>Only folders that contain (optional)</label>
+                  <div class="fline"><input id="agMarker" spellcheck="false" autocomplete="off" placeholder="AGENT.md"></div></div>
+                <div class="field" data-kinds="pattern"><label class="ag-check"><input type="checkbox" id="agGroup"> Group by the first * (e.g. one group per client)</label></div>
+                <div class="field" data-kinds="command"><label>Command</label>
+                  <div class="fline"><input id="agCommand" spellcheck="false" autocomplete="off" placeholder="python3 tools/list-agents.py --json"></div>
+                  <div class="hint">Prints <code>[{"id": "...", "name": "...", "group": "..."}]</code>. Any other text fields can be used in Start with.</div></div>
+                <div class="field" data-kinds="url"><label>Address</label>
+                  <div class="fline"><input id="agUrl" spellcheck="false" autocomplete="off" placeholder="https://example.com/agents.json"></div></div>
+                <div class="field" data-kinds="url"><label>Token (optional)</label>
+                  <div class="fline"><input id="agToken" type="password" spellcheck="false" autocomplete="off" placeholder="sent as a Bearer token"></div>
+                  <div class="hint">Kept on this Mac, never shown to the page again.</div></div>
+                <div class="field" id="agVpsField"><label>Folder on the VPS</label>
+                  <div class="fline"><input id="agVpsFolder" spellcheck="false" autocomplete="off" placeholder="/home/you/my-project"></div>
+                  <div class="hint">Where a VPS session starts. Empty = the folder mapping in Settings &gt; VPS.</div></div>
+                <div class="field"><label>Start with</label>
+                  <div class="fline"><input id="agLaunch" spellcheck="false" autocomplete="off"></div>
+                  <div class="hint" id="agLaunchHint"></div></div>
+                <div class="fline" style="gap:7px">
+                  <button class="btn-ghost" id="agTest">Test connection</button>
+                  <span style="flex:1"></span>
+                  <button class="btn-ghost" id="agCancel">Cancel</button>
+                  <button class="btn-primary" id="agSave">Save</button>
+                </div>
+                <div class="ag-result" id="agResult" aria-live="polite"></div>
               </div>
             </div>
           </div>
@@ -1197,6 +1335,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="notes" id="notes" aria-live="polite"></div>
 
 <script>
   // ─────────────────────────────────────────────────────────────────────────
@@ -1527,21 +1666,47 @@
     // retries for a few seconds, then says so on the stream) gets the same small
     // hint. Never silent: a key that vanished without a word is how this used
     // to read.
-    let inputHintAt = 0;
-    function inputFailed(why, count, held) {
+    let inputHintAt = 0, inputHeld = false;
+    const HELD_HINT = 'The session is slow to answer: your typing is waiting, in order';
+    function inputFailed(why, count, held, discarded, interrupt) {
       try { console.warn('[input] ' + sid + ': ' + why); } catch {}
       // The POST never reached the engine (fetch rejected): it is gone, say so now.
       if (why === ENGINE_NO_ANSWER) noteEngine(false, true);
+      // Held: the engine is still trying a batch the box may already have, and
+      // keeps what you type next behind it so nothing lands out of order. It
+      // stays up for as long as that lasts (input-delivered, or a failure,
+      // takes it down), not 2.5 s: after that the pane looked normal while
+      // the keys went nowhere.
+      if (held) { inputHeld = true; paneHint(HELD_HINT, true); return; }
+      // Ctrl-C threw away typing that had not gone out yet, as a tty would.
+      // Always shown, whatever was shown a moment ago: the moment a user
+      // presses Ctrl-C is just after the slow hint, and swallowing it there
+      // broke "never silent".
+      if (discarded) {
+        paneHint(String(why || 'Queued keys were discarded by Ctrl-C').slice(0, 90));
+        return;
+      }
+      inputHeld = false;            // given up: what follows says what happened
+      // A Ctrl-C that may not have arrived is said exactly as the engine
+      // put it, and never throttled either.
+      if (interrupt) { paneHint(String(why).slice(0, 110)); return; }
       const now = Date.now();
       if (now - inputHintAt < 4000) return;
       inputHintAt = now;
-      // Held: the engine is still trying a batch the box may already have, and
-      // keeps what you type next behind it so nothing lands out of order.
-      if (held) { paneHint('The session is slow to answer: your typing is waiting, in order'); return; }
       const what = count > 1 ? count + ' keystrokes' : 'A keystroke';
       paneHint(what + ' did not reach the session: ' + String(why || 'no answer').slice(0, 80));
     }
-    function paneHint(text) {
+    function inputDelivered() {
+      // The held typing went: the slow hint has nothing left to say.
+      if (!inputHeld) return;
+      inputHeld = false;
+      const el = container.querySelector('.scroll-hint');
+      if (el && el.textContent === HELD_HINT) {
+        clearTimeout(el._t);
+        el.style.opacity = '0';
+      }
+    }
+    function paneHint(text, sticky) {
       let el = container.querySelector('.scroll-hint');
       if (!el) {
         el = document.createElement('div');
@@ -1557,7 +1722,13 @@
       el.textContent = text;
       el.style.opacity = '1';
       clearTimeout(el._t);
-      el._t = setTimeout(() => { el.style.opacity = '0'; }, 2500);
+      if (sticky) return;
+      // A notice shown over the held hint gives way to it again, not to
+      // nothing, while the typing is still held.
+      el._t = setTimeout(() => {
+        if (inputHeld && text !== HELD_HINT) paneHint(HELD_HINT, true);
+        else el.style.opacity = '0';
+      }, text.length > 60 ? 5000 : 2500);
     }
     function flushWheel() {
       wheelTimer = null;
@@ -1652,7 +1823,7 @@
     });
 
     const pane = { term, fit, container, abort: null, connected: false, name,
-                   exited: false, copyOnRelease, recentSelection, inputFailed };
+                   exited: false, copyOnRelease, recentSelection, inputFailed, inputDelivered };
     panes[sid] = pane;
 
     // Input goes out on the leading edge: the first keystroke is sent on its
@@ -1685,24 +1856,30 @@
     // their neighbours; a paste and a solo key travel alone.
     let inputQueue = [], inputInFlight = false, resizeTimer = null;
 
+    // {data, keys}: keys is how many single keystrokes were joined, so the
+    // engine counts fast typing as keys and not as a paste (a Ctrl-C notice
+    // used to say "1 queued paste" for "bcdef" typed quickly).
     const nextWrite = () => {
-      let out = inputQueue.shift();
-      if (out.length !== 1 || SOLO_KEYS.has(out)) return out;   // paste / solo key
+      let out = inputQueue.shift(), keys = 1;
+      if (out.length !== 1 || SOLO_KEYS.has(out)) return { data: out, keys: 0 };   // paste / solo key
       while (inputQueue.length) {
         const peek = inputQueue[0];
         if (peek.length !== 1 || SOLO_KEYS.has(peek)) break;
         out += inputQueue.shift();
+        keys++;
       }
-      return out;
+      return { data: out, keys: keys > 1 ? keys : 0 };
     };
 
     const flushInput = () => {
       if (inputInFlight || !inputQueue.length) return;
       inputInFlight = true;
       const sentAt = performance.now();
+      const w = nextWrite();
+      const body = w.keys ? { sid, data: w.data, keys: w.keys } : { sid, data: w.data };
       fetch('/api/terminal/input', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sid, data: nextWrite() })
+        body: JSON.stringify(body)
       }).then(r => r.json().catch(() => ({ ok: false, error: 'http ' + r.status })))
         .then(res => {
           // A vps: answer is "queued" at once; one the engine already knows
@@ -2038,7 +2215,12 @@
     }
 
     if (evt.type === 'input-failed') {
-      if (pane && pane.inputFailed) pane.inputFailed(evt.error, evt.count || 1, !!evt.held);
+      if (pane && pane.inputFailed) pane.inputFailed(evt.error, evt.count || 1, !!evt.held,
+                                                     !!evt.discarded, !!evt.interrupt);
+      return;
+    }
+    if (evt.type === 'input-delivered') {
+      if (pane && pane.inputDelivered) pane.inputDelivered();
       return;
     }
 
@@ -2373,8 +2555,11 @@
       tile.addEventListener('drop', ev => {
         ev.preventDefault();
         tile.classList.remove('dragover');
+        // An agent from the Agents panel: its running session goes here, or
+        // it is started and lands here when it is not running yet.
+        if (dragAgent) { const it = dragAgent; dragAgent = null; dropAgent(it, i); return; }
         const dropped = ev.dataTransfer.getData('text/plain') || dragSid;
-        if (dropped) place(dropped, i);
+        if (dropped && !dropped.startsWith('agent:')) place(dropped, i);
       });
       termHost.appendChild(tile);
     }
@@ -3292,6 +3477,9 @@
   }
 
   let sessOrder = loadPref('order', []);            // sids, in the dragged order
+  // Which sidebar sections are folded shut: mac, vps, agents, folders.
+  let secShut = loadPref('secShut', {});
+  if (!secShut || typeof secShut !== 'object') secShut = {};
 
   // Folders the user makes ("Saved for later", "Website loop", ...). An ordered
   // list of {id, name, open}, plus folderOf: sid -> folder id. A session in a
@@ -3335,7 +3523,7 @@
   /// the rows were dragged into. Anything that has to pick "the first session"
   /// picks the one the eye lands on, not whatever tmux happened to list first.
   function shownSections() {
-    const shown = sessions.filter(s => !isSaved(s.id));
+    const shown = sessions.filter(s => !isSaved(s.id) && !isAgentSess(s));
     return {
       local: shown.filter(s => s.host !== 'vps').sort(byUserOrder),
       vps:   shown.filter(s => s.host === 'vps').sort(byUserOrder),
@@ -3527,7 +3715,25 @@
   function sectionHeader(label, opts) {
     opts = opts || {};
     const h = document.createElement('div');
-    h.className = 'sess-section';
+    h.className = 'sess-section' + (opts.sub ? ' sub' : '');
+    if (opts.key) {
+      // opts.key makes it fold; opts.dots are the sids to show while shut.
+      const shut = !!secShut[opts.key];
+      h.classList.add('fold');
+      if (shut) h.classList.add('shut');
+      h.title = shut ? 'Show this section' : 'Hide this section';
+      const c = document.createElement('span');
+      c.className = 'sec-caret';
+      c.innerHTML = '&#9654;';
+      h.appendChild(c);
+      h.addEventListener('click', () => {
+        secShut[opts.key] = !secShut[opts.key];
+        savePref('secShut', secShut);
+        renderSessions();
+        if ((opts.key === 'agents' || opts.key === 'agentsIdle') && !secShut[opts.key]
+            && typeof refreshRoster === 'function') refreshRoster();
+      });
+    }
 
     const l = document.createElement('span');
     l.className = 'sec-host';
@@ -3538,6 +3744,30 @@
       const n = document.createElement('span');
       n.className = 'sec-note';
       n.textContent = opts.note;
+      h.appendChild(n);
+    }
+    if (opts.key && secShut[opts.key] && opts.dots && opts.dots.length) {
+      const mini = document.createElement('span');
+      mini.className = 'mini';
+      const ss = opts.dots.map(id => ({ id }));
+      for (const x of ss.sort(byUrgency).slice(0, 6)) {
+        const d = document.createElement('span');
+        d.className = 'sdot ' + dotClass(x.id);
+        mini.appendChild(d);
+      }
+      h.appendChild(mini);
+    }
+    if (opts.alert) {
+      const a = document.createElement('span');
+      a.className = 'sec-alert';
+      a.textContent = opts.alert;
+      if (opts.alertLabel) { a.title = opts.alertLabel; a.setAttribute('aria-label', opts.alertLabel); }
+      h.appendChild(a);
+    }
+    if (opts.count !== undefined) {
+      const n = document.createElement('span');
+      n.className = 'sec-count';
+      n.textContent = opts.count;
       h.appendChild(n);
     }
     if (opts.onAdd) {
@@ -4613,6 +4843,316 @@
     }
   }
 
+  // ── Agents ────────────────────────────────────────────────────────────────
+  // The agents from the user's connections (Settings > Agents). Each is one
+  // row: its dot is its session's when it runs - green, yellow, red as for any
+  // session - and a hollow ring when it does not. Starting one types the
+  // connection's "Start with" line into a fresh session named with AGENT_MARK,
+  // which keeps it on its row and out of This Mac / VPS. Running agents come
+  // first; with one running, the rest fold away under "Not running". Click a
+  // running agent to go to it; click one that is not (or right-click any) to
+  // pick where it runs.
+  const AGENT_MARK = '◆ ';
+  let agentRoster = [];            // rows from /api/agents/roster
+  let agentConns = [];             // the connections, for labels
+  const agentBusy = new Set();     // keys being opened right now
+  let dragAgent = null;            // the roster item being dragged to a pane
+
+  function isAgentSess(s) {
+    return !!(s && typeof s.name === 'string' && s.name.startsWith(AGENT_MARK));
+  }
+  /// This agent's running sessions, VPS first.
+  function agentSessions(it) {
+    return sessions.filter(s => s.name === it.session)
+      .sort((a, b) => (a.host === 'vps' ? 0 : 1) - (b.host === 'vps' ? 0 : 1));
+  }
+  /// The label above a run of agents: the group, and the connection when
+  /// there is more than one with agents.
+  function agentGroupLabel(it) {
+    const many = agentConns.filter(c => c.count).length > 1;
+    if (many) return it.connName + (it.group ? ' · ' + it.group : '');
+    return it.group || it.connName;
+  }
+
+  async function loadAgentRoster(refresh) {
+    try {
+      const r = await fetch('/api/agents/roster' + (refresh ? '?refresh=1' : ''));
+      const j = await r.json();
+      agentRoster = (j && j.agents) || [];
+      agentConns = (j && j.connections) || [];
+      renderSessions();
+    } catch { /* no engine answer: keep what we had */ }
+  }
+
+  function renderAgentSection() {
+    if (!agentRoster.length) return;
+    const running = [];
+    for (const it of agentRoster) for (const s of agentSessions(it)) running.push(s.id);
+    const waiting = agentRoster.reduce((n, it) => n + agentAttention(it), 0);
+    sessListEl.appendChild(sectionHeader('Agents', {
+      key: 'agents', dots: running, count: running.length + '/' + agentRoster.length,
+      alert: waiting, alertLabel: waiting ? waiting + ' waiting for you' : '' }));
+    if (secShut.agents) return;
+    const live = agentRoster.filter(it => agentSessions(it).length);
+    const rest = agentRoster.filter(it => !agentSessions(it).length);
+    for (const it of live) sessListEl.appendChild(buildAgentRow(it, true));
+    if (live.length && rest.length) {
+      sessListEl.appendChild(sectionHeader('Not running', {
+        key: 'agentsIdle', sub: true, count: rest.length }));
+      if (secShut.agentsIdle) return;
+    }
+    let label = null;
+    for (const it of rest) {
+      const l = agentGroupLabel(it);
+      if (l !== label) {
+        label = l;
+        if (l) {
+          const c = document.createElement('div');
+          c.className = 'ag-client';
+          c.textContent = l;
+          sessListEl.appendChild(c);
+        }
+      }
+      sessListEl.appendChild(buildAgentRow(it));
+    }
+  }
+
+  /// How many of the agent's items wait for the user (0 when its source does not say).
+  function agentAttention(it) {
+    const n = Number(it && it.attention);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  /// The agent's face when its connection gives one, else its initials.
+  function agentFace(it) {
+    const av = document.createElement('span');
+    av.className = 'ag-av';
+    av.style.background = it.color || '#4a4a52';
+    if (it.image) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = it.image;
+      img.addEventListener('error', () => { img.remove(); av.textContent = it.avatar || '?'; });
+      av.appendChild(img);
+    } else {
+      av.textContent = it.avatar || '?';
+    }
+    return av;
+  }
+
+  function buildAgentRow(it, showGroup) {
+    const open = agentSessions(it);
+    const row = document.createElement('div');
+    row.className = 'sess ag-row';
+    if (open.some(s => s.id === activeSid)) row.classList.add('active');
+    if (agentBusy.has(it.key)) row.classList.add('busy');
+    if (open.length) row.dataset.s = (open.find(s => s.id === activeSid) || open[0]).id;
+    const attn = agentAttention(it);
+    const status = typeof it.status === 'string' ? it.status : '';
+    if (attn) row.classList.add('wants');
+    row.title = (it.displayName ? it.displayName + ' - ' : '') + it.name
+      + (it.description ? ' - ' + it.description : '')
+      + (status ? '\n' + status : '')
+      + '\n' + agentGroupLabel(it)
+      + (open.length ? '' : '\nNot running - click to start it');
+
+    const dot = document.createElement('span');
+    dot.className = 'sdot ' + (open.length
+      ? dotClass([...open].map(s => ({ id: s.id })).sort(byUrgency)[0].id) : 'ag-off');
+    row.appendChild(dot);
+    row.appendChild(agentFace(it));
+    const nm = document.createElement('span');
+    nm.className = 'sname';
+    // A running agent leaves its group, so it says which one it came from.
+    nm.textContent = it.session.slice(AGENT_MARK.length);
+    if (showGroup && it.session === AGENT_MARK + it.name && agentRoster.some(x =>
+        x !== it && agentGroupLabel(x) !== agentGroupLabel(it))) {
+      const g = agentGroupLabel(it);
+      if (g) nm.title = g;
+    }
+    // What it is busy with, under the name - only on rows that run or want the
+    // user, so the idle list stays one line per agent (the tooltip has it all).
+    if (status && (open.length || attn)) {
+      const txt = document.createElement('span');
+      txt.className = 'ag-txt';
+      const sub = document.createElement('span');
+      sub.className = 'ag-sub';
+      sub.textContent = status;
+      txt.append(nm, sub);
+      row.appendChild(txt);
+    } else {
+      row.appendChild(nm);
+    }
+    if (attn) {
+      const b = document.createElement('span');
+      b.className = 'ag-attn';
+      b.textContent = attn > 99 ? '99+' : String(attn);
+      b.setAttribute('role', 'status');
+      b.setAttribute('aria-label', attn + ' waiting for you');
+      b.title = attn + ' waiting for you';
+      row.appendChild(b);
+    }
+    if (open.length) {
+      const tag = document.createElement('span');
+      tag.className = 'stag';
+      tag.textContent = open.map(s => s.host === 'vps' ? 'vps' : 'mac').join('+');
+      row.appendChild(tag);
+    }
+    row.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (open.length === 1) { switchTo(open[0].id); return; }
+      // One place it can run and nothing open: just start it there.
+      if (!open.length && it.hosts.length === 1 && (it.hosts[0] === 'local' || vpsInfo.online)) {
+        openAgent(it, it.hosts[0]); return;
+      }
+      openAgentCtx(it, ev);
+    });
+    row.addEventListener('contextmenu', ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      openAgentCtx(it, ev);
+    });
+    // Drag an agent onto a pane to show it there (started first if needed).
+    // Its own drag variable, so session rows and folders never take it.
+    row.draggable = true;
+    row.addEventListener('dragstart', ev => {
+      dragAgent = it;
+      row.classList.add('dragging');
+      ev.dataTransfer.effectAllowed = 'move';
+      // WebKit will not start a drag at all unless some data is attached.
+      try { ev.dataTransfer.setData('text/plain', 'agent:' + it.key); } catch {}
+    });
+    row.addEventListener('dragend', () => {
+      dragAgent = null;
+      row.classList.remove('dragging');
+    });
+    return row;
+  }
+
+  const agentCtx = document.createElement('div');
+  agentCtx.className = 'ctx';
+  agentCtx.id = 'agentCtx';
+  document.body.appendChild(agentCtx);
+  agentCtx.addEventListener('click', ev => ev.stopPropagation());
+  const closeAgentCtx = () => agentCtx.classList.remove('open');
+  window.addEventListener('click', closeAgentCtx);
+  window.addEventListener('resize', closeAgentCtx);
+  window.addEventListener('blur', closeAgentCtx);
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeAgentCtx(); });
+
+  function openAgentCtx(it, ev) {
+    if (typeof closeCtx === 'function') closeCtx();
+    const open = agentSessions(it);
+    const on = h => open.find(s => (s.host === 'vps' ? 'vps' : 'local') === h);
+    agentCtx.innerHTML = '';
+    const who = document.createElement('div');
+    who.className = 'ag-who';
+    const wt = document.createElement('div');
+    const b1 = document.createElement('b');
+    b1.textContent = it.displayName || it.name;
+    const s1 = document.createElement('span');
+    s1.textContent = it.displayName ? it.name : agentGroupLabel(it);
+    wt.append(b1, s1);
+    who.append(agentFace(it), wt);
+    agentCtx.appendChild(who);
+    const add = (label, key, fn, opts) => {
+      const b = document.createElement('button');
+      b.innerHTML = '<span class="k">' + key + '</span> ';
+      b.appendChild(document.createTextNode(label));
+      if (opts && opts.danger) b.className = 'danger';
+      if (opts && opts.disabled) { b.disabled = true; b.style.opacity = '.45'; }
+      b.addEventListener('click', () => { closeAgentCtx(); fn(); });
+      agentCtx.appendChild(b);
+    };
+    for (const h of ['vps', 'local']) {
+      const s = on(h), where = h === 'vps' ? 'the VPS' : 'this Mac';
+      if (s) add('Go to it on ' + where, '&#8594;', () => switchTo(s.id));
+      else if (it.hosts.includes(h)) add('Open on ' + where, h === 'vps' ? '&#9729;' : '&#8984;',
+        () => openAgent(it, h), { disabled: h === 'vps' && !vpsInfo.online });
+    }
+    if (open.length) {
+      const sep = document.createElement('div');
+      sep.className = 'sep';
+      agentCtx.appendChild(sep);
+      for (const s of open) {
+        add('Close the ' + (s.host === 'vps' ? 'VPS' : 'Mac') + ' session', '&#10005;', () =>
+          askConfirm('Close "' + s.name + '" on ' + (s.host === 'vps' ? 'the VPS' : 'this Mac') + '?',
+            'This ends the agent\'s session and anything running in it.',
+            'Close session',
+            () => fetch('/api/terminal/stop', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ sid: s.id })
+            }).then(() => refreshSessions()).catch(() => {})),
+          { danger: true });
+      }
+    }
+    const sep2 = document.createElement('div');
+    sep2.className = 'sep';
+    agentCtx.appendChild(sep2);
+    add('Agent connections...', '&#9881;', () => openSettingsPane('agents'));
+    agentCtx.classList.add('open');
+    const w = agentCtx.offsetWidth, hgt = agentCtx.offsetHeight;
+    agentCtx.style.left = Math.max(4, Math.min(ev.clientX, innerWidth - w - 6)) + 'px';
+    agentCtx.style.top = Math.max(4, Math.min(ev.clientY, innerHeight - hgt - 6)) + 'px';
+  }
+
+  /// An agent dropped on pane i: its open session (the active one, else VPS
+  /// first) goes there; not running, it is started where it can run and placed.
+  function dropAgent(it, i) {
+    const open = agentSessions(it);
+    if (open.length) {
+      place((open.find(s => s.id === activeSid) || open[0]).id, i);
+      return;
+    }
+    if (agentBusy.has(it.key)) return;
+    const host = it.hosts.includes('vps') && vpsInfo.online ? 'vps'
+      : it.hosts.includes('local') ? 'local' : null;
+    if (!host) { toast(it.name + ' can only run on the VPS, and it is offline'); return; }
+    openAgent(it, host, i);
+  }
+
+  async function openAgent(it, host, at) {
+    agentBusy.add(it.key);
+    renderSessions();
+    try {
+      const r = await fetch('/api/agents/open', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: it.key, host })
+      });
+      let j = null;
+      try { j = await r.json(); } catch {}
+      if (j && j.ok && j.session) {
+        await refreshSessions();
+        if (typeof at === 'number') place(j.session.id, at);
+        else switchTo(j.session.id);
+      } else {
+        toast('Could not start ' + it.name + (j && j.error ? ': ' + j.error : ''));
+      }
+    } catch {
+      toast('Could not start the agent: the engine did not answer');
+    } finally {
+      agentBusy.delete(it.key);
+      renderSessions();
+    }
+  }
+  // The roster (and each row's open/waiting count) follows the source: every
+  // 60s, plus when the window comes back or the Agents section opens. One
+  // --list call covers every agent; refreshes closer than 15s apart are skipped
+  // so focus flicker never stacks calls. Each answer replaces the rows whole,
+  // so an agent that drops to 0 loses its badge on the next refresh.
+  const ROSTER_EVERY = 60 * 1000, ROSTER_MIN_GAP = 15 * 1000;
+  let rosterAt = 0, rosterBusy = false;
+  async function refreshRoster(force) {
+    if (rosterBusy) return;
+    if (!force && Date.now() - rosterAt < ROSTER_MIN_GAP) return;
+    rosterBusy = true;
+    rosterAt = Date.now();
+    try { await loadAgentRoster(true); } finally { rosterBusy = false; }
+  }
+  refreshRoster(true);
+  setInterval(() => { if (!document.hidden) refreshRoster(); }, ROSTER_EVERY);
+  window.addEventListener('focus', () => refreshRoster());
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRoster(); });
+
   function renderSessions() {
     if (renaming) return;   // never tear down the list mid-edit (would drop focus)
     sessListEl.innerHTML = '';
@@ -4623,16 +5163,20 @@
     // not just the unstashed ones, so stashing the last one keeps the layout.
     const showSections  = vpsInfo.enabled || sessions.some(s => s.host === 'vps');
 
-    if (showSections) sessListEl.appendChild(sectionHeader('This Mac'));
-    for (const s of localSessions) {
-      if (wtSids.has(s.id)) continue;   // drawn under its worktree, below
-      sessListEl.appendChild(buildRow(s));
+    const macShut = showSections && secShut.mac;
+    if (showSections) sessListEl.appendChild(sectionHeader('This Mac', {
+      key: 'mac', dots: localSessions.map(s => s.id), count: localSessions.length }));
+    if (!macShut) {
+      for (const s of localSessions) {
+        if (wtSids.has(s.id)) continue;   // drawn under its worktree, below
+        sessListEl.appendChild(buildRow(s));
+      }
+      // A worktree belongs to the machine it was cut on, so it is drawn inside
+      // that machine's section - under this Mac's loose sessions here, and under
+      // the box's further down. Each group is its own checkout on its own branch,
+      // so it gets a folder rather than a place in the flat list.
+      renderWtGroups('local', localSessions);
     }
-    // A worktree belongs to the machine it was cut on, so it is drawn inside
-    // that machine's section - under this Mac's loose sessions here, and under
-    // the box's further down. Each group is its own checkout on its own branch,
-    // so it gets a folder rather than a place in the flat list.
-    renderWtGroups('local', localSessions);
 
     if (showSections) {
       let note = '';
@@ -4647,16 +5191,26 @@
         },
         addDisabled: !vpsInfo.online,
         addTitle: 'New VPS session - pick Claude or Codex; alt-click for a plain shell',
+        key: 'vps', dots: vpsSessions.map(s => s.id), count: vpsSessions.length,
       }));
-      for (const s of vpsSessions) {
-        if (wtSids.has(s.id)) continue;   // drawn under its worktree, below
-        sessListEl.appendChild(buildRow(s));
+      if (!secShut.vps) {
+        for (const s of vpsSessions) {
+          if (wtSids.has(s.id)) continue;   // drawn under its worktree, below
+          sessListEl.appendChild(buildRow(s));
+        }
+        renderWtGroups('vps', vpsSessions);
       }
-      renderWtGroups('vps', vpsSessions);
     }
 
-    sessListEl.appendChild(sectionHeader('Folders'));
-    for (const f of folders) {
+    renderAgentSection();
+
+    const allKids = sessions.filter(s => folderOf[s.id]);
+    sessListEl.appendChild(sectionHeader('Folders', {
+      key: 'folders', dots: allKids.filter(s => {
+        const f = folders.find(x => x.id === folderOf[s.id]);
+        return f && !f.quiet;
+      }).map(s => s.id), count: folders.length }));
+    if (!secShut.folders) for (const f of folders) {
       const kids = sessions.filter(s => folderOf[s.id] === f.id).sort(byUserOrder);
       sessListEl.appendChild(folderHeader(f, kids));
       if (!f.open) continue;
@@ -4672,7 +5226,7 @@
         sessListEl.appendChild(row);
       }
     }
-    sessListEl.appendChild(newFolderButton());
+    if (!secShut.folders) sessListEl.appendChild(newFolderButton());
 
     const running = sessions.filter(s => {
       const st = states[s.id];
@@ -4910,6 +5464,12 @@
         toast(res && res.error ? res.error : 'Handover failed');
         return;
       }
+      // Another Claude account than the box's: a notice that stays (R5-3),
+      // beside whichever toast below applies, never instead of it.
+      for (const nt of res.notices || [])
+        stickyNote('acct:' + (nt.sid || nt.text),
+          nt.name ? 'Session "' + nt.name + '" changed Claude account' : 'Claude account changed',
+          nt.text);
       if (res.warning) toast(res.warning);
       else if (res.briefed && res.pushed === false)
         toast('Handed over, but the box could not push - see the brief');
@@ -5221,6 +5781,58 @@
     toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
+  /// A notice that stays until it is dismissed: for what must not fade before
+  /// it is read. One per key (a second call with the same key keeps the first).
+  /// opts: bad (red), action [label, fn] (a button beside Dismiss).
+  const notesEl = document.getElementById('notes');
+  const noteByKey = new Map();
+  const noteDismissed = new Set();       // keys dismissed: not shown again this load
+  function stickyNote(key, title, text, opts) {
+    opts = opts || {};
+    if (key && noteDismissed.has(key)) return null;
+    const have = key && noteByKey.get(key);
+    if (have && have.isConnected) return have;
+    const n = document.createElement('div');
+    n.className = 'note' + (opts.bad ? ' bad' : '');
+    n.setAttribute('role', 'alert');
+    if (key) n.dataset.key = key;
+    const body = document.createElement('div');
+    body.className = 'note-text';
+    if (title) {
+      const t = document.createElement('div');
+      t.className = 'note-title';
+      t.textContent = title;
+      body.appendChild(t);
+    }
+    body.appendChild(document.createTextNode(text));
+    const acts = document.createElement('div');
+    acts.className = 'note-acts';
+    if (opts.action) {
+      const a = document.createElement('button');
+      a.textContent = opts.action[0];
+      a.addEventListener('click', () => { opts.action[1](); });
+      acts.appendChild(a);
+    }
+    const x = document.createElement('button');
+    x.className = 'note-x';
+    x.textContent = 'Dismiss';
+    x.addEventListener('click', () => {
+      n.remove();
+      if (key) { noteDismissed.add(key); noteByKey.delete(key); }
+    });
+    acts.appendChild(x);
+    n.append(body, acts);
+    notesEl.appendChild(n);
+    if (key) noteByKey.set(key, n);
+    return n;
+  }
+  function dropNote(key) {
+    const n = noteByKey.get(key);
+    if (n) n.remove();
+    noteByKey.delete(key);
+    noteDismissed.delete(key);             // gone for good: it may come back later
+  }
+
   /// A toast with one thing you can do about it, for a window.
   ///
   /// Only ever used where the action is a real cure, never as a decoration on
@@ -5485,8 +6097,18 @@
     if (what === 'restore')
       toast((j.failed || []).length
         ? 'Restored ' + n + ', ' + j.failed.length + ' failed: ' + (j.failed[0].error || '')
-        : 'Restored ' + n + (n === 1 ? ' session' : ' sessions'));
+        : 'Restored ' + n + (n === 1 ? ' session' : ' sessions')
+          + ((j.warnings || []).length ? ' - see the note' : ''));
     else toast('Let ' + sids.length + ' go');
+    // e.g. continued on the main account because its own is gone here: that is
+    // billing on another subscription, so it stays up until dismissed, and
+    // names the session (several may have been restored at once).
+    const notices = (j.notices && j.notices.length) ? j.notices
+      : (j.warnings || []).map(w => ({ sid: '', name: '', text: w }));
+    for (const nt of notices)
+      stickyNote('acct:' + (nt.sid || nt.text),
+        nt.name ? 'Session "' + nt.name + '" changed Claude account' : 'Claude account changed',
+        nt.text);
     const failed = new Set((j.failed || []).map(f => f.sid));
     for (const sid of sids) if (!failed.has(sid)) lifeboatDone.add(sid);
     if (what === 'restore') {
@@ -5548,8 +6170,12 @@
 
     // A pane torn down here changes the wall (its tile is emptied, or says the
     // session ended), so the grid has to be drawn again below.
+    // With no VPS configured at all, a vps: id can never come back: its pane
+    // goes and the restored wall skips it (no blank "ready" pane, no 404s).
+    // Its folder entry and place stay, in case the VPS is set up again.
+    const unhosted = id => id.startsWith('vps:') && !vpsInfo.enabled;
     let tornDown = false;
-    for (const id in panes) if (gone(id) && destroyPane(id)) tornDown = true;
+    for (const id in panes) if ((gone(id) || unhosted(id)) && destroyPane(id)) tornDown = true;
 
     if (Object.keys(folderOf).some(settled)) {
       for (const id of Object.keys(folderOf)) if (settled(id)) delete folderOf[id];
@@ -5581,8 +6207,8 @@
     for (let i = 0; i < tiles.length; i++) {
       // A session in a folder may be open - you peek at a loop from its folder -
       // so only a restored wall drops them, never a running poll.
-      if (tiles[i] && (settled(tiles[i]) || (first && isSaved(tiles[i])))
-          && !(endedNames.has(tiles[i]) && !first)) {
+      if (tiles[i] && (unhosted(tiles[i]) || ((settled(tiles[i]) || (first && isSaved(tiles[i])))
+          && !(endedNames.has(tiles[i]) && !first)))) {
         tiles[i] = null;
         pruned = true;
       }
@@ -6456,6 +7082,178 @@
     if (st.available && st.release && !st.skipped && updDismissed !== st.release.version) showOffer(st);
   }
 
+  // ── status hooks ─────────────────────────────────────────────────────────
+  // The dots are read from two Claude Code hooks in ~/.claude/hooks. An app
+  // update swaps the app, not those, so the engine compares them against the
+  // ones this app carries (GET /api/hooks/status) and Settings offers Update
+  // hooks. Never silent: only that click (POST /api/hooks/update) changes
+  // anything, it backs up first, and a hook the user changed is replaced only
+  // after a second, explicit yes.
+  const hooksResult = document.getElementById('hooksResult');
+  let hooksBusy = false;
+  const HOOK_FILE_WORD = { old: 'an older version', missing: 'missing', modified: 'changed by you' };
+
+  async function fetchHooks() {
+    try {
+      const r = await fetch('/api/hooks/status');
+      if (!r.ok) return null;
+      return await r.json();
+    } catch { return null; }
+  }
+  const HOOKS_DOT_TITLE = { out_of_date: 'Status hooks out of date',
+    not_installed: 'Status hooks not installed', modified: 'Status hooks changed by you',
+    error: 'Status hooks broken: no status dots until it is fixed' };
+  function noteHooks(st) {
+    if (!st) return;
+    const stale = st.state === 'out_of_date' || st.state === 'not_installed'
+                  || st.state === 'modified';
+    const broken = st.state === 'error';
+    const nav = document.querySelector('#setNav [data-pane="about"]');
+    for (const n of [verLabel, nav]) {
+      if (!n) continue;
+      n.classList.toggle('hooks-stale', stale);
+      n.classList.toggle('hooks-broken', broken);
+      const d = n.querySelector('.hooks-dot');
+      if (d) d.title = HOOKS_DOT_TITLE[st.state] || '';
+    }
+    // Broken means not one status dot anywhere is right, and nothing else on
+    // screen would say so: a notice that stays, once per distinct problem.
+    if (broken) {
+      stickyNote('hooks-broken:' + (st.error || ''), 'Status dots are off',
+        'Could not read the status hooks: ' + (st.error || 'unknown error')
+        + '. Until it is fixed no session shows its status.',
+        { bad: true, action: ['Details', () => openSettings('about', verLabel)] });
+    } else {
+      for (const k of [...noteByKey.keys(), ...noteDismissed])
+        if (k.startsWith('hooks-broken:')) dropNote(k);
+    }
+  }
+  function hooksDetails(st) {
+    const ul = el('ul', 'hk-list');
+    for (const [name, s] of Object.entries(st.files || {}))
+      if (s !== 'current') ul.appendChild(el('li', '', name + ': ' + (HOOK_FILE_WORD[s] || s)));
+    if (st.missingEntries)
+      ul.appendChild(el('li', '', 'settings.json: ' + st.missingEntries + ' hook entr'
+        + (st.missingEntries === 1 ? 'y' : 'ies') + ' missing (' + (st.missingEvents || []).join(', ') + ')'));
+    return ul;
+  }
+  function renderHooks(st) {
+    if (hooksBusy) return;
+    hooksResult.innerHTML = '';
+    if (!st) {
+      hooksResult.appendChild(el('div', 'ur-err', 'Could not read the status hooks: the app engine did not answer.'));
+      return;
+    }
+    const id = st.bundled && st.bundled.id ? ' (hooks ' + st.bundled.id + ')' : '';
+    if (st.state === 'up_to_date') {
+      const line = el('div', 'ur-line ur-ok');
+      line.id = 'hooksOk';
+      line.appendChild(el('span', 'ur-tick', '✓'));
+      const t = el('div');
+      t.appendChild(el('div', '', 'Status hooks up to date'));
+      t.appendChild(el('div', 'ur-sub', 'In ' + st.hooksDir + id));
+      line.appendChild(t);
+      hooksResult.appendChild(line);
+      return;
+    }
+    if (st.state === 'error') {
+      hooksResult.appendChild(el('div', 'ur-err',
+        'Could not check the status hooks: ' + (st.error || 'unknown error') + '. Nothing was changed.'));
+      return;
+    }
+    const card = el('div', 'ur-card');
+    card.id = 'hooksCard';
+    card.dataset.state = st.state;
+    const title = el('div', 'ur-title');
+    const acts = el('div', 'ur-acts');
+    const msg = el('div', 'ur-msg');
+    if (st.state === 'modified') {
+      title.appendChild(el('span', '', 'Status hooks changed by you'));
+      card.append(title, el('div', 'ur-sub',
+        (st.modifiedFiles || []).join(' and ') + ' differ from every version Mattdaemon has shipped, '
+        + 'so they are left as they are. The status dots may be wrong until they match' + id + '.'));
+      card.appendChild(hooksDetails(st));
+      const b = btnEl('Replace with Mattdaemon\'s hooks', 'btn-ghost', () => askReplaceHooks(card));
+      b.id = 'hooksReplace';
+      acts.appendChild(b);
+      msg.textContent = 'Only on your say-so. Your versions are backed up first.';
+    } else {
+      title.appendChild(el('i', 'ver-dot'));
+      title.appendChild(el('span', '', st.state === 'not_installed'
+        ? 'Status hooks not installed' : 'Status hooks out of date'));
+      card.append(title, el('div', 'ur-sub',
+        'The status dots read these. This Mattdaemon carries newer ones' + id + '.'));
+      card.appendChild(hooksDetails(st));
+      const b = btnEl('Update hooks', 'btn-primary', () => runHooksUpdate(card, false));
+      b.id = 'hooksUpdate';
+      acts.appendChild(b);
+      msg.textContent = 'Your current hooks and settings.json are backed up first; your other settings are kept.';
+    }
+    card.append(acts, msg);
+    hooksResult.appendChild(card);
+  }
+  function askReplaceHooks(card) {
+    if (card.querySelector('.ur-confirm')) return;
+    const box = el('div', 'ur-confirm');
+    box.appendChild(el('span', '', 'Replace your changed hooks with Mattdaemon\'s? They are backed up first.'));
+    const no = btnEl('Cancel', 'btn-ghost', () => box.remove());
+    const yes = btnEl('Replace', 'btn-primary', () => runHooksUpdate(card, true));
+    yes.id = 'hooksReplaceYes';
+    box.append(yes, no);
+    card.appendChild(box);
+    no.focus();                      // the safe answer is the one under Enter
+  }
+  async function runHooksUpdate(card, force) {
+    if (hooksBusy) return;
+    hooksBusy = true;
+    card.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    const msg = card.querySelector('.ur-msg');
+    if (msg) { msg.textContent = 'Backing up and updating the hooks...'; msg.className = 'ur-msg'; }
+    const r = await postUpd('/api/hooks/update', { force: !!force });
+    hooksBusy = false;
+    if (r.status) noteHooks(r.status);
+    if (r.busy) {
+      // Another click (another window) got there first: say so, then show
+      // what it did once it has had a moment.
+      if (msg) { msg.textContent = 'An update is already running. Checking again in a moment...'; msg.className = 'ur-msg'; }
+      card.classList.add('hk-busy');
+      setTimeout(async () => {
+        if (hooksBusy) return;
+        const st = await fetchHooks();
+        noteHooks(st);
+        renderHooks(st);
+      }, 1500);
+      return;
+    }
+    if (!r.ok) {
+      renderHooks(r.status || null);
+      const line = el('div', 'ur-err ur-outcome', 'The hooks were not updated: ' + (r.error || 'unknown error') + '.');
+      line.id = 'hooksOutcome';
+      hooksResult.appendChild(line);
+      return;
+    }
+    hooksResult.innerHTML = '';
+    const out = el('div', 'ur-card ur-outcome');
+    out.id = 'hooksOutcome';
+    const title = el('div', 'ur-title');
+    title.appendChild(el('span', 'ur-tick', '✓'));
+    title.appendChild(el('span', '', (r.changed && r.changed.length) ? 'Status hooks updated' : 'Status hooks already up to date'));
+    out.appendChild(title);
+    if (r.changed && r.changed.length) {
+      const ul = el('ul', 'hk-list');
+      r.changed.forEach(c => ul.appendChild(el('li', '', c)));
+      out.appendChild(ul);
+    }
+    if (r.backup) out.appendChild(el('div', 'ur-sub', 'The previous files are backed up in ' + r.backup));
+    if (r.changed && r.changed.length)
+      out.appendChild(el('div', 'hk-restart', r.message || 'Restart your Claude sessions for the new hooks to take effect.'));
+    hooksResult.appendChild(out);
+  }
+  fetchHooks().then(noteHooks);
+  // settings.json can break (or be fixed) while the app runs: look again now
+  // and then, quietly. It reads two files and one JSON.
+  setInterval(() => { fetchHooks().then(noteHooks); }, 120000);
+
   updCheckBtn.addEventListener('click', () => runCheck());
   if (verLabel) verLabel.addEventListener('click', () => openSettings('about', verLabel));
   // The label is there at once, from the engine's cache (never the network).
@@ -6887,9 +7685,179 @@
       b.classList.toggle('on', b.dataset.pane === name);
     for (const p of document.querySelectorAll('#settingsSheet .set-pane'))
       p.classList.toggle('on', p.dataset.pane === name);
+    if (name === 'agents') loadAgentConnsUI();
   }
   for (const b of document.querySelectorAll('#setNav button'))
     b.addEventListener('click', () => showPane(b.dataset.pane));
+
+  // ── Settings > Agents: the user's agent connections ───────────────────────
+  const AG_KIND = { claude: 'Claude Code agents', pattern: 'Folder pattern',
+    command: 'Command', url: 'Address' };
+  const AG_HOST = { local: 'This Mac', vps: 'VPS', both: 'Mac + VPS' };
+  const AG_LAUNCH_HINT = {
+    claude: 'Empty = claude --agent {id}. Fields: {id} {name} {group} {dir}.',
+    pattern: 'Runs in the folder. Fields: {id} {name} {group} {rel} (path inside the folder) {dir}. Empty = claude.',
+    command: 'Fields are whatever the command prints - Test shows them. An agent with its own "launch" uses that.',
+    url: 'Fields are whatever the address answers with - Test shows them.',
+  };
+  const AG_LAUNCH_PH = { claude: 'claude --agent {id}', pattern: 'claude --append-system-prompt-file {rel}/AGENT.md',
+    command: 'my-tool start {id}', url: 'my-tool start {id}' };
+  let agState = null;      // /api/agents/connections
+  let agEditing = null;    // index being edited, -1 for new, null when the form is shut
+  const agF = id => document.getElementById(id);
+
+  function openSettingsPane(name) { openSettings(name); }
+
+  async function loadAgentConnsUI() {
+    try { agState = await (await fetch('/api/agents/connections')).json(); } catch { agState = null; }
+    renderAgentConnsUI();
+  }
+  function renderAgentConnsUI() {
+    const list = agF('agConnList');
+    const rec = agF('agRecipe');
+    list.innerHTML = ''; rec.innerHTML = '';
+    if (!agState || !agState.ok) { list.textContent = 'Could not read the connections.'; return; }
+    if (agState.recipe) {
+      const r = agState.recipe;
+      const row = el('div', 'row ag-recipe');
+      row.style.marginBottom = '10px';
+      row.append(el('span', 'rdot good'));
+      const t = el('div', 'rtext');
+      t.append(el('div', 'rname', 'Found: ' + r.name),
+        el('div', 'rnote', 'Your working folder has a ready-made agent connection ('
+          + AG_KIND[r.kind] + ', ' + AG_HOST[r.hosts] + ').'));
+      const a = el('div', 'ract');
+      const b = el('button', 'btn-primary', 'Add it');
+      b.addEventListener('click', () => saveAgentConns([...agState.connections, r]));
+      a.append(b);
+      row.append(t, a);
+      rec.append(row);
+    }
+    const info = {};
+    for (const c of agentConns) info[c.id] = c;
+    agState.connections.forEach((c, i) => {
+      const row = el('div', 'row');
+      row.style.marginBottom = '6px';
+      const st = info[c.id];
+      row.append(el('span', 'rdot' + (!c.enabled ? '' : st && st.error ? ' bad' : st ? ' good' : '')));
+      const t = el('div', 'rtext');
+      t.append(el('div', 'rname', c.name + (c.enabled ? '' : '  (off)')),
+        el('div', 'rnote', AG_KIND[c.kind] + ' \u00b7 ' + AG_HOST[c.hosts]
+          + (!c.enabled ? '' : st ? ' \u00b7 ' + (st.error ? st.error : st.count + ' agent' + (st.count === 1 ? '' : 's')) : '')
+          + (agState.custom ? '' : '\nThe default - edit it or add your own.')));
+      const a = el('div', 'ract');
+      a.style.display = 'flex'; a.style.gap = '6px';
+      const btn = (label, fn) => { const b = el('button', 'btn-ghost', label); b.addEventListener('click', fn); a.append(b); };
+      btn('Edit', () => editAgentConn(i));
+      btn(c.enabled ? 'Turn off' : 'Turn on', () => {
+        const next = agState.connections.map((x, j) => j === i ? Object.assign({}, x, { enabled: !x.enabled }) : x);
+        saveAgentConns(next);
+      });
+      btn('Remove', () => askConfirm('Remove "' + c.name + '"?',
+        'Its agents leave the sidebar. Sessions already running keep running.', 'Remove',
+        () => saveAgentConns(agState.connections.filter((_, j) => j !== i))));
+      row.append(t, a);
+      list.append(row);
+    });
+    if (!agState.connections.length) list.append(el('div', 'hint', 'No connections - the sidebar shows no Agents.'));
+  }
+  async function saveAgentConns(next) {
+    let j = null;
+    try {
+      j = await (await fetch('/api/agents/connections', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connections: next }) })).json();
+    } catch {}
+    if (!j || !j.ok) {
+      setMsg(settingsMsg, 'Not saved: ' + ((j && j.error) || 'the engine did not answer'), 'bad');
+      return false;
+    }
+    agState = j;
+    setMsg(settingsMsg, 'Agent connections saved.', 'good');
+    await loadAgentRoster(true);
+    renderAgentConnsUI();
+    return true;
+  }
+  function syncAgForm() {
+    const kind = agF('agKind').value;
+    for (const n of document.querySelectorAll('#agForm [data-kinds]'))
+      n.style.display = n.dataset.kinds.split(' ').includes(kind) ? '' : 'none';
+    agF('agVpsField').style.display = agF('agHosts').value === 'local' ? 'none' : '';
+    agF('agLaunchHint').textContent = AG_LAUNCH_HINT[kind];
+    agF('agLaunch').placeholder = AG_LAUNCH_PH[kind];
+  }
+  function editAgentConn(i) {
+    agEditing = i;
+    const home = (setupState && setupState.home) || '';
+    const c = i < 0 ? { kind: 'claude', hosts: 'local', folder: home, includeHome: true, groupBy: true,
+      name: '', launch: '', vpsFolder: '' } : agState.connections[i];
+    agF('agName').value = c.name || '';
+    agF('agHosts').value = c.hosts || 'local';
+    agF('agKind').value = c.kind || 'claude';
+    agF('agFolder').value = c.folder || '';
+    agF('agHome').checked = c.includeHome !== false;
+    agF('agPattern').value = c.pattern || '';
+    agF('agMarker').value = c.marker || '';
+    agF('agGroup').checked = c.groupBy !== false;
+    agF('agCommand').value = c.command || '';
+    agF('agUrl').value = c.url || '';
+    agF('agToken').value = '';
+    agF('agToken').placeholder = c.hasToken ? 'saved - leave empty to keep it' : 'sent as a Bearer token';
+    agF('agVpsFolder').value = c.vpsFolder || '';
+    agF('agVpsFolder').placeholder = c.vpsFolderShown || '/home/you/my-project';
+    agF('agLaunch').value = c.launch || '';
+    agF('agResult').textContent = ''; agF('agResult').className = 'ag-result';
+    syncAgForm();
+    agF('agForm').classList.add('open');
+    agF('agAddBtn').style.display = 'none';
+    agF('agName').focus();
+  }
+  function closeAgForm() {
+    agEditing = null;
+    agF('agForm').classList.remove('open');
+    agF('agAddBtn').style.display = '';
+  }
+  function agFormConn() {
+    const prev = agEditing >= 0 && agState ? agState.connections[agEditing] : null;
+    const c = { name: agF('agName').value.trim(), hosts: agF('agHosts').value, kind: agF('agKind').value,
+      folder: agF('agFolder').value.trim(), vpsFolder: agF('agVpsFolder').value.trim(),
+      launch: agF('agLaunch').value.trim(), enabled: prev ? prev.enabled : true };
+    if (prev) c.id = prev.id;
+    if (c.kind === 'claude') c.includeHome = agF('agHome').checked;
+    if (c.kind === 'pattern') { c.pattern = agF('agPattern').value.trim(); c.marker = agF('agMarker').value.trim();
+      c.groupBy = agF('agGroup').checked; }
+    if (c.kind === 'command') c.command = agF('agCommand').value.trim();
+    if (c.kind === 'url') { c.url = agF('agUrl').value.trim(); if (agF('agToken').value) c.token = agF('agToken').value; }
+    return c;
+  }
+  agF('agKind').addEventListener('change', syncAgForm);
+  agF('agHosts').addEventListener('change', syncAgForm);
+  agF('agAddBtn').addEventListener('click', () => editAgentConn(-1));
+  agF('agCancel').addEventListener('click', closeAgForm);
+  agF('agTest').addEventListener('click', async () => {
+    const out = agF('agResult');
+    out.className = 'ag-result'; out.textContent = 'Looking...';
+    let j = null;
+    try {
+      j = await (await fetch('/api/agents/test', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ connection: agFormConn() }) })).json();
+    } catch {}
+    if (!j) { out.className = 'ag-result bad'; out.textContent = 'The engine did not answer.'; return; }
+    if (!j.ok) { out.className = 'ag-result bad'; out.textContent = j.error; return; }
+    if (!j.count) { out.className = 'ag-result bad'; out.textContent = 'It works, but found no agents.'; return; }
+    out.className = 'ag-result good';
+    const names = j.agents.slice(0, 12).map(a => a.name + (a.group ? ' (' + a.group + ')' : ''));
+    out.textContent = 'Found ' + j.count + ' agent' + (j.count === 1 ? '' : 's') + ': ' + names.join(', ')
+      + (j.count > 12 ? ', ...' : '') + '\nFields: ' + j.fields.map(f => '{' + f + '}').join(' ')
+      + '\nThe first one would start with: ' + j.example;
+  });
+  agF('agSave').addEventListener('click', async () => {
+    const c = agFormConn();
+    const list = agState ? agState.connections.slice() : [];
+    if (agEditing >= 0) list[agEditing] = c; else list.push(c);
+    if (await saveAgentConns(list)) closeAgForm();
+  });
 
   function accountsSkeleton() {
     const list = document.getElementById('setAccounts');
@@ -6940,6 +7908,7 @@
     else fetchUpdate('cached').then(st => { noteStatus(st); if (!updChecking) renderUpd(st, false); });
     renderBoxVersion();
     renderHealth();
+    fetchHooks().then(st => { noteHooks(st); renderHooks(st); });
     // The slow part, after the panel is up. Only the accounts are redrawn from
     // it, so nothing you have started typing is overwritten.
     const ask = ++settingsAsk;

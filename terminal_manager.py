@@ -53,6 +53,7 @@ import subprocess
 import termios
 import threading
 import time
+import unicodedata
 import uuid
 
 import terminal_worktree
@@ -227,6 +228,90 @@ def login_shell():
     return ["/bin/bash", "-l"]
 
 
+# ── Esc and tmux's escape-time ─────────────────────────────────────────────
+# tmux reads ESC followed by another byte within `escape-time` as ONE key,
+# Meta+byte. Keys written to a pane a few ms apart (the box's write_keys, a
+# vps: batch) then reach the app wrong: vim's `<Esc>:` arrives as M-:, Esc Esc
+# as M-Esc, and Esc - Claude Code's interrupt - followed by typing becomes an
+# Alt key. tmux 3.5 defaults to 10 ms; 3.4 (the box) to 500 ms, longer than a
+# whole tunnel round trip. Two fixes, both needed:
+#   - this server's escape-time is lowered to ESCAPE_TIME_MS when it is higher.
+#     Input reaches tmux in whole keys from a program, never byte by byte from
+#     a slow serial line, so nothing here needs the long wait; a lone Esc only
+#     reaches the app sooner. A lower value the user chose is kept.
+#   - whatever the value, a write that follows a lone ESC waits until
+#     escape-time + 5 ms have passed since it (read from the server, not
+#     assumed), so the two are never merged.
+ESCAPE_TIME_MS = 10
+_ESC_READ_TTL_S = 2.0
+_ESC_WAIT_MAX_S = 1.0
+_escape_time = {"at": 0.0, "ms": None}
+_lone_esc_at = {}             # sid -> monotonic time a lone ESC was written
+_esc_lock = threading.Lock()
+_escape_time_done = threading.Event()
+
+
+def _cap_escape_time():
+    """Lower this tmux server's escape-time to ESCAPE_TIME_MS if it is higher.
+    Best-effort; True once the server is known to be at or below it."""
+    r = _tmux("show-options", "-sv", "escape-time")
+    try:
+        cur = int((r.stdout or "").strip())
+    except ValueError:
+        return False
+    if cur > ESCAPE_TIME_MS:
+        if _tmux("set-option", "-s", "escape-time", str(ESCAPE_TIME_MS)).returncode != 0:
+            return False
+    with _esc_lock:
+        _escape_time["at"] = 0.0          # read it afresh next time
+    return True
+
+
+def _ensure_escape_time():
+    """_cap_escape_time once per engine (again after a new session, in case
+    the tmux server was started afresh)."""
+    if not _escape_time_done.is_set() and _cap_escape_time():
+        _escape_time_done.set()
+
+
+def _escape_time_s():
+    """This tmux server's escape-time in seconds, read at most every 2 s.
+    Unreadable and never read: 500 ms, tmux 3.4's default (the safe side)."""
+    now = time.monotonic()
+    with _esc_lock:
+        if _escape_time["ms"] is not None and now - _escape_time["at"] < _ESC_READ_TTL_S:
+            return _escape_time["ms"] / 1000.0
+    r = _tmux("show-options", "-sv", "escape-time")
+    try:
+        ms = max(0, int((r.stdout or "").strip()))
+    except ValueError:
+        ms = _escape_time["ms"] if _escape_time["ms"] is not None else 500
+    with _esc_lock:
+        _escape_time.update(at=now, ms=ms)
+    return ms / 1000.0
+
+
+def _esc_gap_s():
+    """How long the key after a lone ESC must wait: max(escape-time + 5 ms, 6 ms)."""
+    return min(max(_escape_time_s() + 0.005, 0.006), _ESC_WAIT_MAX_S)
+
+
+def _wait_after_lone_esc(sid, data):
+    """Before writing `data`: if the last write to this session was a lone ESC,
+    wait until tmux can no longer merge the two. Then note `data` if it is one."""
+    with _esc_lock:
+        at = _lone_esc_at.pop(sid, None)
+    if at is not None:
+        since = time.monotonic() - at
+        if since < _ESC_WAIT_MAX_S:
+            left = _esc_gap_s() - since
+            if left > 0:
+                time.sleep(left)
+    if data == "\x1b":
+        with _esc_lock:
+            _lone_esc_at[sid] = time.monotonic()
+
+
 def _sname(sid):
     return f"{SESSION_PREFIX}{sid}"
 
@@ -277,7 +362,7 @@ def _list_sessions_raw():
         name = parts[4] if len(parts) > 4 and parts[4] else f"Terminal {sid[:4]}"
         plan = parts[5] if len(parts) > 5 else ""
         loop = parts[6] if len(parts) > 6 else ""
-        cmd = parts[7] if len(parts) > 7 else ""
+        cmd = _norm_cmd(parts[7]) if len(parts) > 7 else ""
         pid = parts[8] if len(parts) > 8 else ""
         webstate = parts[9] if len(parts) > 9 else ""
         webfile = parts[10] if len(parts) > 10 else ""
@@ -412,6 +497,7 @@ def _open_view(sid, cols=80, rows=24):
     if _on_live_socket_in_test():
         raise RuntimeError("refused: a test may not attach to the live tmux socket")
     _ensure_server_options()
+    _ensure_escape_time()
     view = TerminalView(sid)
 
     master_fd, slave_fd = pty.openpty()
@@ -554,6 +640,18 @@ _AGENT_RUNTIME = {"claude", "codex"}
 # this an idle Claude session shows a version cmd that is not in _QUIET_CMDS and
 # gets wrongly painted yellow (working) forever.
 _VERSION_RE = re.compile(r"^v?\d+(?:\.\d+)+$")
+
+
+def _norm_cmd(name):
+    """A process name as the status code compares it: the basename, without a
+    trailing ".exe". Newer Claude Code builds run as `claude.exe` on macOS too;
+    unnormalised that name is not in _QUIET_CMDS, so every idle Claude session
+    read as "some other program is running" and its dot stayed yellow."""
+    n = (name or "").strip()
+    n = n.rsplit("/", 1)[-1]
+    if n.lower().endswith(".exe"):
+        n = n[:-4]
+    return n
 
 
 def _looks_like_version(cmd):
@@ -1187,7 +1285,7 @@ def _build_proc_tree():
         ppid, pid, stat, comm = parts
         if "Z" in stat:            # skip zombies / <defunct>
             continue
-        kids.setdefault(ppid, []).append((pid, comm))
+        kids.setdefault(ppid, []).append((pid, _norm_cmd(comm)))
     return kids
 
 
@@ -1588,7 +1686,7 @@ def session_diff(sid):
 # The agents a session can be autostarted with. `cmd` is typed into the fresh
 # shell; `trust` is the folder prompt that agent opens with in a directory it has
 # never seen (accepted by moving the highlight to the "Yes" option and pressing
-# Enter - see _prime_agent); `brief_as_arg` is how it takes an opening brief - codex
+# Enter only once "Yes" is read back as highlighted - see _prime_agent); `brief_as_arg` is how it takes an opening brief - codex
 # reads one as a positional argument, claude has to be typed at once its input is
 # listening, which is the whole reason _prime_agent watches the pane at all.
 AGENTS = {
@@ -1687,13 +1785,142 @@ def worktree_brief(path, branch, repo, base, count):
         % (path, branch, base or "its base", repo, repo, others))
 
 
-def _selected_option(screen):
-    """The highlighted line of a menu on screen, lowercased, or None."""
-    for line in screen.splitlines():
-        t = line.strip()
-        if t[:1] in ("\u276f", "\u203a", ">"):
-            return t.lower()
+_BORDER = "\u2502\u2503\u2551| "
+_CARETS = ("\u276f", "\u203a", ">")
+# A menu option: optional border, optional caret, then "<n>. " or "<n>) ".
+_OPTION_RE = re.compile(r"^[\s\u2502\u2503\u2551|]*(?:[\u276f\u203a>]\s*)?(\d)[.)]\s+(\S.*)$")
+
+
+def _fold_screen(lines):
+    """The screen as one lowercased string with each line's border and
+    surrounding space trimmed and the lines joined by one space, so a phrase
+    the agent word-wrapped onto two lines (its trust question, in a pane
+    narrower than the question) reads as it was written. A blank line is a
+    hard break no phrase is matched across. Returns (text, starts): starts[i]
+    is where line i begins in text."""
+    parts, starts, pos = [], [], 0
+    for line in lines:
+        t = " ".join(line.strip().strip(_BORDER).split()).lower()
+        if not t:
+            t = "\x00"
+        if parts:
+            pos += 1
+        starts.append(pos)
+        parts.append(t)
+        pos += len(t)
+    return " ".join(parts), starts
+
+
+def _marker_spans(lines, markers):
+    """[(first line, last line)] of every place a marker is on screen, a
+    marker wrapped over several lines included."""
+    import bisect
+    text, starts = _fold_screen(lines)
+    out = []
+    for m in markers:
+        m = " ".join(m.lower().split())
+        at = text.find(m)
+        while at >= 0:
+            first = bisect.bisect_right(starts, at) - 1
+            last = bisect.bisect_right(starts, at + len(m) - 1) - 1
+            out.append((first, last))
+            at = text.find(m, at + 1)
+    return out
+
+
+def _trust_showing(screen, markers):
+    """Is one of the agent's trust markers on screen, wrapped or not?"""
+    return bool(markers) and bool(_marker_spans(screen.splitlines(), markers))
+
+
+def _menu_lines(screen, markers=None):
+    """The lines of the menu: everything after the LAST line that asks the
+    trust question (a marker on lines that are not themselves options), so a
+    highlighted line or a "Yes" higher up - scrollback, an earlier menu, the
+    question text - is never read as this menu's. A question the agent
+    word-wrapped to the pane is matched across its lines (Claude's newer
+    prompt wraps below about 70 columns, and the menu was then never found).
+    Without markers, the whole screen."""
+    lines = screen.splitlines()
+    if not markers:
+        return lines
+    start = None
+    for first, last in _marker_spans(lines, markers):
+        if any(_OPTION_RE.match(lines[i]) for i in range(first, last + 1)):
+            continue
+        if start is None or last + 1 > start:
+            start = last + 1
+    return lines[start:] if start is not None else []
+
+
+def _selected_option(screen, markers=None):
+    """The highlighted line of the menu on screen, lowercased, or None. The
+    LAST highlighted line counts: a menu is drawn below whatever was there."""
+    found = None
+    for line in _menu_lines(screen, markers):
+        t = line.strip().lstrip(_BORDER)
+        if t[:1] in _CARETS:
+            found = t.lower()
+    return found
+
+
+def _option_block(lines):
+    """[(number, text)] of the menu that holds the highlighted line: from the
+    highlighted option, up and down through options numbered one apart (an
+    indented description line between them is skipped), stopping at a blank
+    line, anything else, or a number out of sequence. So a body line such as
+    "1. Yes is recommended if you wrote it", above or below the menu, is
+    never one of its options."""
+    at = None
+    for i, line in enumerate(lines):
+        t = line.strip().lstrip(_BORDER)
+        if t[:1] in _CARETS and _OPTION_RE.match(line):
+            at = i
+    if at is None:
+        return []
+    m = _OPTION_RE.match(lines[at])
+    block = [(int(m.group(1)), m.group(2))]
+
+    def walk(step):
+        want = block[0][0] - 1 if step < 0 else block[-1][0] + 1
+        i = at + step
+        while 0 <= i < len(lines) and 1 <= want <= 9:
+            line = lines[i]
+            if not line.strip(_BORDER + " \t"):
+                return
+            m = _OPTION_RE.match(line)
+            if m:
+                if int(m.group(1)) != want:
+                    return
+                if step < 0:
+                    block.insert(0, (want, m.group(2)))
+                else:
+                    block.append((want, m.group(2)))
+                want += step
+            elif not line[:1].isspace() and not line.lstrip(_BORDER)[:1].isspace():
+                return            # not an option, not an indented description
+            i += step
+    walk(-1)
+    walk(1)
+    return block
+
+
+def _yes_option_number(screen, markers=None):
+    """The number printed in front of the menu's "Yes" option, or None. Only
+    an option of the block that holds the highlighted line ("<n>. Yes..."),
+    never "yes" in the question text or a numbered line of the body."""
+    for num, text in _option_block(_menu_lines(screen, markers)):
+        if re.match(r"yes\b", text, re.I):
+            return str(num)
     return None
+
+
+def _option_is_yes(sel):
+    """Is a highlighted menu line (from _selected_option) the accepting
+    option? Only "<n>. Yes..." counts: an unnumbered line that happens to
+    start with "yes" may be question text, and no answer beats a wrong one."""
+    m = _OPTION_RE.match(sel or "")
+    return bool(m) and re.match(r"yes\b", m.group(2), re.I) is not None
 
 
 def _fg_not_shell(sid):
@@ -1727,6 +1954,7 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
         deadline = time.time() + window
         trusted = False
         downs = 0
+        number_sent = False
         ready_seen = 0
         while time.time() < deadline:
             time.sleep(0.7)
@@ -1735,20 +1963,41 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
                 if _tmux_says_gone(r):
                     return
                 continue
-            low = (r.stdout or "").lower()
-            if not trusted and any(m in low for m in trust_markers):
+            showing = _trust_showing(r.stdout or "", trust_markers)
+            if not trusted and number_sent and not showing:
+                trusted = True     # the number key answered it by itself
+            if not trusted and showing:
                 # Enter takes whichever option is highlighted, and that is not
                 # always "yes": Claude's newer prompt opens on "No, exit", so a
                 # blind Enter quit Claude and left a bare shell - where typing
                 # `claude` again starts it on the MAIN account, not this one.
-                # Walk the highlight down to the accepting option first.
-                sel = _selected_option(r.stdout or "")
-                if sel is not None and "yes" not in sel and downs < 4:
+                # So Enter is pressed ONLY when the highlighted option of THIS
+                # menu (below the trust question, the last highlighted line)
+                # has just been read off the pane as a "<n>. Yes" option - a
+                # line merely containing "yes", in the question or scrollback,
+                # is not enough. To get it there: the option's own number (one
+                # key, no wrapping to reason about). Each key is followed by a
+                # fresh read on the next turn of the loop. A menu that never
+                # shows "Yes" highlighted, an unnumbered one, or one with no
+                # highlight at all, is left alone for the user: no answer beats
+                # the wrong one. Same logic as the box copy.
+                screen = r.stdout or ""
+                sel = _selected_option(screen, trust_markers)
+                if sel is not None and _option_is_yes(sel):
+                    _tmux("send-keys", "-t", _sname(sid), "Enter")
+                    trusted = True
+                    continue
+                num = _yes_option_number(screen, trust_markers)
+                if num and not number_sent:
+                    _tmux("send-keys", "-t", _sname(sid), "-l", num)
+                    number_sent = True
+                    continue
+                # Down only in a menu of numbered options (one whose Yes is
+                # not numbered like the rest); an unnumbered list is never
+                # answered, so there is nothing to walk towards.
+                if sel is not None and _OPTION_RE.match(sel) and downs < 4:
                     _tmux("send-keys", "-t", _sname(sid), "Down")
                     downs += 1
-                    continue
-                _tmux("send-keys", "-t", _sname(sid), "Enter")
-                trusted = True
                 continue
             if not brief:
                 if trusted:
@@ -1758,7 +2007,7 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
                 # reading the pane now instead of for the whole window. Twice
                 # in a row, and only once the shell has handed over, so a
                 # shell prompt drawn with a caret is never taken for it.
-                if (_looks_ready(r.stdout or "") and not any(m in low for m in trust_markers)
+                if (_looks_ready(r.stdout or "") and not showing
                         and _fg_not_shell(sid)):
                     ready_seen += 1
                     if ready_seen >= 2:
@@ -1766,7 +2015,7 @@ def _prime_agent(sid, spec, brief=None, window=90.0, send=True):
                 else:
                     ready_seen = 0
                 continue
-            if _looks_ready(r.stdout or "") and not any(m in low for m in trust_markers):
+            if _looks_ready(r.stdout or "") and not showing:
                 # Let it finish painting before typing into it - the caret shows
                 # up a moment before the input is actually listening.
                 time.sleep(1.5)
@@ -1796,8 +2045,62 @@ class BadName(ValueError):
 
 # Invisible characters that change how a name reads without showing: zero
 # width spaces and joiners, the BOM, and bidi controls (a right-to-left
-# override can make "gpj.exe" display as "exe.jpg"). Removed outright.
+# override can make "gpj.exe" display as "exe.jpg"). Removed outright. The
+# list is a fallback; _invisible() below takes every Unicode "format"
+# character (category Cf: word joiner U+2060, soft hyphen U+00AD, U+180E,
+# U+061C, the tag characters U+E0000-E007F and the rest), plus the few that
+# draw nothing but are filed under another category: the combining grapheme
+# joiner U+034F and the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0).
 _INVISIBLE_RE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+# Also blank, though filed as marks or symbols: the variation selectors
+# (U+FE00-FE0F and the supplement U+E0100-E01EF), the Mongolian free variation
+# selectors U+180B-180D and U+180F, the Khmer inherent vowels U+17B4-17B5 and the braille
+# blank U+2800. A name of only these drew as an empty row.
+_INVISIBLE_EXTRA = frozenset("\u034f\u115f\u1160\u3164\uffa0"
+                             "\u180b\u180c\u180d\u180f\u17b4\u17b5\u2800")
+_BLACK_FLAG = "\U0001F3F4"
+
+
+def _invisible(c):
+    o = ord(c)
+    return (c in _INVISIBLE_EXTRA or 0xfe00 <= o <= 0xfe0f or 0xe0100 <= o <= 0xe01ef
+            or unicodedata.category(c) == "Cf")
+
+
+# A subdivision flag (England, Scotland, Wales): U+1F3F4, then 2-6 tag
+# letters or digits, then CANCEL TAG U+E007F. The only tag characters ever
+# kept; any other tag text (hidden words after a flag, say) is stripped.
+_FLAG_SEQ = re.compile("\U0001F3F4[\U000E0030-\U000E0039\U000E0061-\U000E007A]{2,6}\U000E007F")
+
+
+def _strip_invisible(text):
+    """`text` without invisible characters, keeping only complete, valid
+    subdivision flag sequences intact."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == _BLACK_FLAG:
+            m = _FLAG_SEQ.match(text, i)
+            if m:
+                out.append(m.group(0))
+                i = m.end()
+                continue
+        if not _invisible(c):
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _looks_blank(text):
+    """True when nothing in `text` draws: only spaces, marks with no base,
+    format characters and the blank set above."""
+    for c in text:
+        if c.isspace() or _invisible(c) or 0xe0020 <= ord(c) <= 0xe007f:
+            continue
+        if unicodedata.category(c) in ("Mn", "Me", "Cf", "Zs", "Zl", "Zp", "Cc"):
+            continue
+        return False
+    return True
 
 
 def clean_name(name, allow_none=True):
@@ -1813,9 +2116,14 @@ def clean_name(name, allow_none=True):
     if not isinstance(name, str):
         raise BadName("name must be text, not %s" % type(name).__name__)
     out = _INVISIBLE_RE.sub("", name)
+    out = _strip_invisible(out)
     out = "".join(" " if (ord(c) < 32 or 0x7f <= ord(c) < 0xa0
                           or c in "\u2028\u2029") else c for c in out)
     out = re.sub(r"\s+", " ", out).strip()[:NAME_MAX].rstrip()
+    # The cap may cut a flag sequence in two: what is left of it is no flag.
+    out = _strip_invisible(out).rstrip()
+    if out and _looks_blank(out):
+        out = ""
     if not out:
         if allow_none and not name.strip():
             return None
@@ -1905,6 +2213,7 @@ def start_session(name=None, cwd=None, worktree=None, worktree_name=None,
     if r.returncode != 0:
         return {"ok": False, "error": (r.stderr or "tmux new-session failed").strip()}
 
+    _cap_escape_time()          # a server started just now has tmux's default
     _tmux("set-option", "-t", _sname(sid), "status", "off")
     _tmux("set-option", "-t", _sname(sid), "history-limit", TMUX_HISTORY)
     _tmux("set-option", "-t", _sname(sid), "destroy-unattached", "off")
@@ -2348,6 +2657,7 @@ def write_session(sid, data):
         _note_report(sid, data)
     else:
         _leave_copy_mode(sid, data)
+    _wait_after_lone_esc(sid, data)
     return _write_pty(view, data.encode("utf-8"))
 
 

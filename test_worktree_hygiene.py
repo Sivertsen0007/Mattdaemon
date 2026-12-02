@@ -198,6 +198,74 @@ def main():
         check(pushed and ".env" not in pushed, "and what reached origin has no .env (%s)" % pushed)
         tm.remove_worktree_group(wid, force=True)
 
+        print("\nTHE USER'S IGNORE FILE, EDITED AFTER CREATE, REACHES THE WORKTREE")
+        # The user's ignore file is the repo's own core.excludesFile here, so
+        # the real ~/.config/git/ignore and global config are never touched.
+        ign_repo = make_repo("ign")
+        user_ignore = os.path.join(TMP, "user-ignore")
+        open(user_ignore, "w").write("*.log\n")
+        git(ign_repo, "config", "core.excludesFile", user_ignore)
+        w = tw.create("ign", "main", ign_repo)
+        wpath = w["path"]
+        open(os.path.join(wpath, "a.log"), "w").write("x\n")
+        check(git(wpath, "status", "--porcelain").stdout.strip() == "",
+              "a pattern there at create is honoured in the worktree")
+        open(user_ignore, "a").write("*.tmp\n")
+        open(os.path.join(wpath, "b.tmp"), "w").write("x\n")
+        st = tw.status(w["id"])
+        check(st.get("ok") and st.get("dirty") == 0,
+              "after the file gains *.tmp, status counts b.tmp as nothing (dirty=%s)" % st.get("dirty"))
+        check(git(wpath, "status", "--porcelain").stdout.strip() == "",
+              "and a plain git status in the worktree agrees (re-copied on status)")
+        excl = open(os.path.join(git(wpath, "rev-parse", "--absolute-git-dir").stdout.strip(),
+                                 tw.SEED_EXCLUDE)).read()
+        check("*.tmp" in excl and "/.env" in excl and "/shared/.env" in excl,
+              "the copy has the new pattern and still the seeded paths")
+        open(user_ignore, "a").write("*.bak\n")
+        open(os.path.join(wpath, "c.bak"), "w").write("x\n")
+        open(os.path.join(wpath, "real.txt"), "w").write("work\n")
+        fin = tw.finish(w["id"], "work", open_pr=False)
+        tree = git(wpath, "ls-tree", "-r", "--name-only", "HEAD").stdout.split()
+        check("real.txt" in tree and "c.bak" not in tree and "b.tmp" not in tree
+              and "a.log" not in tree and ".env" not in tree,
+              "finish re-copies it too: nothing the user ignores is committed (%s)" % tree)
+        # The user's file may itself contain our marker line (copied from a
+        # worktree's exclude, say): only our own last section is ours.
+        gitdir = git(wpath, "rev-parse", "--absolute-git-dir").stdout.strip()
+        open(user_ignore, "a").write(tw._SEED_MARK + "\n/secret.txt\n*.cache\n")
+        tw.status(w["id"])
+        excl = open(os.path.join(gitdir, tw.SEED_EXCLUDE)).read()
+        ours = excl.rsplit(tw._SEED_MARK, 1)[1].split()
+        check(sorted(ours) == ["/.env", "/shared/.env"] and "*.cache" in excl
+              and excl.count("/secret.txt") == 1,
+              "a marker line in the user's file is not taken for ours (ours=%s)" % ours)
+        again = open(os.path.join(gitdir, tw.SEED_EXCLUDE)).read()
+        tw.status(w["id"])
+        check(open(os.path.join(gitdir, tw.SEED_EXCLUDE)).read() == again,
+              "and a second refresh changes nothing")
+        # Many refreshes at once, the user's file changing under them: each
+        # writes through a temp file of its own, under the repo lock.
+        import threading as _th
+        errs = []
+
+        def hammer(i):
+            try:
+                with open(user_ignore, "a") as fh:
+                    fh.write("*.t%d\n" % i)
+                tw.refresh_seed_exclude(wpath)
+            except Exception as e:      # noqa: BLE001
+                errs.append(repr(e))
+        th = [_th.Thread(target=hammer, args=(i,)) for i in range(12)]
+        [t.start() for t in th]
+        [t.join() for t in th]
+        tw.refresh_seed_exclude(wpath)
+        final = open(os.path.join(gitdir, tw.SEED_EXCLUDE)).read()
+        left = [f for f in os.listdir(gitdir) if f.startswith(tw.SEED_EXCLUDE) and f != tw.SEED_EXCLUDE]
+        check(not errs and not left and all("*.t%d" % i in final for i in range(12))
+              and sorted(final.rsplit(tw._SEED_MARK, 1)[1].split()) == ["/.env", "/shared/.env"],
+              "12 refreshes at once: complete, no temp file left (%s %s)" % (errs[:1], left))
+        tw.dispose(w["id"], ign_repo, force=True)
+
         print("\nA GROUP WHOSE FOLDER WAS DELETED BY HAND")
         r = tm.create_worktree_group("Hand Gone", base="main", count=1)
         wid, path, branch = r["worktree"]["id"], r["worktree"]["path"], r["worktree"]["branch"]

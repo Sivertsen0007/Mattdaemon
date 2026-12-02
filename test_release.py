@@ -13,6 +13,10 @@ swift build runs, and the real signing identity is never asked for. It proves:
     public only after; if gh fails, no tag reaches origin, and
     --publish-only then finishes the release,
   a failure before the push takes the local commit and tag back,
+  a tree with any path from scripts/private-paths (box/ and .claude/ at any
+    depth, ...), or
+    the private branch itself, is refused before anything runs,
+  the order is tests, build, signature check, draft, tag, publish,
   pull.sh lists a report that has no id instead of crashing, and remembers it,
   macapp/SIGNING.md says how to export, check and restore the key.
 
@@ -79,7 +83,8 @@ echo "tests ran" >> "$FAKE_LOG"
 exit 0
 '''
 FAKE_SECURITY = '#!/bin/bash\necho \'  1) ABC "Test Signing"\'\n'
-FAKE_CODESIGN = ('#!/bin/bash\ncase "$*" in *-r-*) echo \'designated => certificate leaf = H"00"\' >&2 ;;'
+FAKE_CODESIGN = ('#!/bin/bash\necho "codesign $*" >> "$FAKE_LOG"\n'
+                 'case "$*" in *-r-*) echo \'designated => certificate leaf = H"00"\' >&2 ;;'
                  ' *) echo "Authority=Test Signing" >&2 ;; esac\n')
 
 
@@ -103,6 +108,8 @@ def main():
             os.makedirs(d, exist_ok=True)
         shutil.copy(os.path.join(HERE, "release.sh"), repo)
         shutil.copy(os.path.join(HERE, ".gitignore"), repo)
+        os.makedirs(os.path.join(repo, "scripts"))
+        shutil.copy(os.path.join(HERE, "scripts", "private-paths"), os.path.join(repo, "scripts"))
         with open(os.path.join(repo, "VERSION"), "w") as f:
             f.write("1.2.3\n")
         with open(os.path.join(repo, "static", "index.html"), "w") as f:
@@ -172,6 +179,50 @@ def main():
         check(r.returncode == 0 and "tests ran" not in log_lines() and "skipped" in r.stdout,
               "--skip-tests skips them, and says so")
 
+        print("\nA PRIVATE TREE IS REFUSED (releases come from the public repo)")
+        open(log, "w").close()
+        os.makedirs(os.path.join(repo, "box"))
+        with open(os.path.join(repo, "box", "deploy-box.sh"), "w") as f:
+            f.write("echo box\n")
+        r = release("0.4.0", "--dry-run")
+        check(r.returncode != 0 and "private paths: box" in r.stderr and "export-public" in r.stderr,
+              "a box/ folder on disk, untracked: refused (%s)" % r.stderr.strip()[:80])
+        sh(g + ["add", "-f", "box"], repo, check_=True)   # -f: the public .gitignore lists box/
+        sh(g + ["commit", "-qm", "box"], repo, check_=True)
+        r = release("0.4.0", "--dry-run", "--allow-branch")
+        check(r.returncode != 0 and "private paths: box" in r.stderr, "box/ tracked: refused, --allow-branch or not")
+        sh(g + ["reset", "-q", "--hard", "HEAD~1"], repo, check_=True)
+        shutil.rmtree(os.path.join(repo, "box"), ignore_errors=True)
+        os.makedirs(os.path.join(repo, ".claude", "agents"))
+        open(os.path.join(repo, ".claude", "agents", "x.md"), "w").close()
+        r = release("0.4.0", "--dry-run")
+        check(r.returncode != 0 and ".claude" in r.stderr, ".claude/ refused too (the list, not a hard-coded box/)")
+        shutil.rmtree(os.path.join(repo, ".claude"))
+        for nested in (os.path.join("static", "box"), os.path.join("hooks", ".claude")):
+            os.makedirs(os.path.join(repo, nested))
+            open(os.path.join(repo, nested, "x"), "w").close()
+            r = release("0.4.0", "--dry-run")
+            check(r.returncode != 0 and "private paths:" in r.stderr and nested in r.stderr,
+                  "%s/ (a private name at any depth, untracked): refused (%s)"
+                  % (nested, r.stderr.strip().splitlines()[0][:70]))
+            sh(g + ["add", "-f", nested], repo, check_=True)
+            sh(g + ["commit", "-qm", "nested"], repo, check_=True)
+            r = release("0.4.0", "--dry-run")
+            check(r.returncode != 0 and nested in r.stderr, "%s/ tracked: refused" % nested)
+            sh(g + ["reset", "-q", "--hard", "HEAD~1"], repo, check_=True)
+            shutil.rmtree(os.path.join(repo, nested), ignore_errors=True)
+        sh(["git", "checkout", "-q", "-b", "stability/v0.4"], repo, check_=True)
+        r = release("0.4.0", "--dry-run", "--allow-branch")
+        check(r.returncode != 0 and "private branch stability/v0.4" in r.stderr,
+              "the private branch is refused by name, even with --allow-branch")
+        sh(["git", "checkout", "-q", "main"], repo, check_=True)
+        sh(["git", "branch", "-q", "-D", "stability/v0.4"], repo, check_=True)
+        check(log_lines() == [], "all before the tests or the build ran (%s)" % log_lines())
+        os.remove(os.path.join(repo, "scripts", "private-paths"))
+        r = release("0.4.0", "--dry-run")
+        check(r.returncode != 0 and "private-paths is missing" in r.stderr, "no list: refused, not waved through")
+        sh(["git", "checkout", "-q", "--", "scripts/private-paths"], repo, check_=True)
+
         print("\nA VERSION THAT IS NOT X.Y.Z IS REFUSED, PLAINLY")
         for bad in ("0.4.0-rc1", "1.2.3.4", "1.2"):
             r = release(bad)
@@ -227,6 +278,14 @@ def main():
               .split("|")[1], "draft first (no tag yet), public after (%s)" % order)
 
         check(any(l == "tests ran" for l in log_lines()), "and the tests ran before it")
+        steps = []
+        for l in log_lines():
+            for key, name in (("tests ran", "tests"), ("build saw", "build"), ("codesign -dvv", "signature"),
+                              ("gh release create", "draft"), ("gh release edit", "publish")):
+                if l.startswith(key) and name not in steps:
+                    steps.append(name)
+        check(steps == ["tests", "build", "signature", "draft", "publish"],
+              "tests, then build, then signature check, then draft, then publish (%s)" % steps)
 
         print("\n--publish-only ON A RELEASE THAT IS ALREADY PUBLIC CHANGES NOTHING")
         open(log, "w").close()

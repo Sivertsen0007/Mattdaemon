@@ -6,7 +6,10 @@ mts-config.json
 dist/
 
 # Private: VPS box engine copies, test agents and audit reports stay off the public repo
-/box/
-/.claude/
+box/
+.claude/
 /audit/2026-11-27-*/
 /test_scroll_vps_oldbox.py
+/RELEASING-PRIVATE.md
+/scripts/box-siblings
+/audit/2026-11-28-*/

@@ -180,6 +180,26 @@ def main():
               "a file that is not what we last wrote is never clobbered")
         check(os.path.isfile(dest2 + ".from-vps") and open(dest2 + ".from-vps", "rb").read() == box_copy,
               "the box's version is kept beside it (.from-vps)")
+        # A second divergence of the same conversation (the entry let go and
+        # back, a ghost, a continue-here racing a fetch) keeps the first copy.
+        box_copy2 = b'{"type":"user","message":{"content":"box side, second"}}\n'
+        server._vps_get_bytes = lambda path, timeout=None: box_copy2
+        with server._mirror_lock:
+            server._mirror["def456"].pop("continued_locally", None)
+            server._mirror["def456"]["mirrored_at"] = 0
+        serve_box(row2)
+        server._mirror_once()
+        asides = sorted(f for f in os.listdir(os.path.dirname(dest2))
+                        if f.startswith("conv-888.jsonl.from-vps"))
+        check(open(dest2 + ".from-vps", "rb").read() == box_copy,
+              "a second .from-vps never overwrites the first (%s)" % asides)
+        second = server._mirror["def456"].get("kept_aside") or ""
+        check(second != dest2 + ".from-vps" and os.path.isfile(second)
+              and open(second, "rb").read() == box_copy2,
+              "the second goes to a name of its own (%s)" % os.path.basename(second))
+        check(b"written here" in open(dest2, "rb").read()
+              and not os.path.exists(dest2 + ".mts-tmp"),
+              "the Mac's own file is still untouched, and no temp file is left")
 
         print("the Mac writes WHILE the box copy is being fetched (up to a minute)")
         server._mirror.clear()
@@ -314,6 +334,122 @@ def main():
               "when it reappears, our own copy is refreshed, not frozen (%s)"
               % {k: e.get(k) for k in ("continued_locally", "kept_aside", "gone_at")})
 
+        print("continue here on the account the box session was started with")
+        dt_dir = os.path.join(TMP, ".claude-dt")
+        os.makedirs(dt_dir, exist_ok=True)
+        server.setup.save_config({"setupComplete": True, "mainAccountLabel": "ML",
+                                  "accounts": [{"id": "dt", "label": "DT", "dir": dt_dir}]})
+        server._mirror.clear()
+        asked.clear()
+        server._vps_get_bytes = lambda path, timeout=None: (asked.append(path), convo)[1]
+        row7 = dict(BOX_ROW, id="acc001", agent="claude-dt",
+                    claude="conv-1515|/home/aihub/AI-Hub")
+        serve_box(row7)
+        server._mirror_once()
+        unq = __import__("urllib.parse").parse.unquote
+        check(asked and "/home/aihub/.claude-dt/projects/" in unq(asked[0]),
+              "its transcript is looked for in the box's account folder first (%s)"
+              % (unq(asked[0]) if asked else None))
+        # F1 (r5): the DT folder here has no `projects` link (made before the
+        # main ~/.claude/projects existed), so `CLAUDE_CONFIG_DIR=~/.claude-dt
+        # claude --resume` looks in ~/.claude-dt/projects. That is where the
+        # copy must be, not the main account's folder.
+        slug = server._project_slug(local_repo)
+        dt_dest = os.path.join(dt_dir, "projects", slug, "conv-1515.jsonl")
+        main_dest7 = os.path.join(TMP, ".claude", "projects", slug, "conv-1515.jsonl")
+        check(os.path.isfile(dt_dest) and open(dt_dest, "rb").read() == convo,
+              "an unlinked account folder: the copy lands in <account dir>/projects")
+        check(not os.path.exists(main_dest7),
+              "and not in the main account's folder, where that Claude never looks")
+        box_goes_down()
+        res = server.lifeboat_restore(["vps:acc001"])
+        new7 = res["moved"].get("vps:acc001")
+        check(res.get("ok") and new7, "it is continued here (%s)" % res.get("failed"))
+        pane7 = lambda: tm._tmux("capture-pane", "-p", "-J", "-t", tm._sname(new7)).stdout or ""
+        end = time.time() + 10
+        while time.time() < end and "FAKECLAUDE --resume conv-1515" not in pane7():
+            time.sleep(0.25)
+        check("CLAUDE_CONFIG_DIR=%s" % dt_dir in pane7() and "--resume conv-1515" in pane7(),
+              "on the DT account: CLAUDE_CONFIG_DIR is that account's folder")
+        check(tm._tmux("show-options", "-v", "-t", tm._sname(new7), "@webagent").stdout.strip()
+              == "claude-dt", "and the session says it runs claude-dt")
+        check(not res.get("warnings"), "with no fallback warning (%s)" % res.get("warnings"))
+
+        server._mirror.clear()
+        row8 = dict(BOX_ROW, id="acc002", agent="claude-gone",
+                    claude="conv-1616|/home/aihub/AI-Hub")
+        serve_box(row8)
+        server._mirror_once()
+        box_goes_down()
+        res = server.lifeboat_restore(["vps:acc002"])
+        new8 = res["moved"].get("vps:acc002")
+        pane8 = lambda: tm._tmux("capture-pane", "-p", "-J", "-t", tm._sname(new8)).stdout or ""
+        end = time.time() + 10
+        while new8 and time.time() < end and "FAKECLAUDE --resume conv-1616" not in pane8():
+            time.sleep(0.25)
+        check(new8 and "--resume conv-1616" in pane8() and "CLAUDE_CONFIG_DIR" not in pane8(),
+              "an account that is not on this Mac falls back to the main one")
+        warn = " ".join(res.get("warnings") or [])
+        check("GONE" in warn and "main account" in warn,
+              "and says so (%r)" % warn)
+        nts = res.get("notices") or []
+        check(warn.startswith('"Box build": ') and len(nts) == 1 and nts[0]["name"] == "Box build"
+              and nts[0]["sid"] == new8 and "GONE" in nts[0]["text"],
+              "naming the session it is about (R5-3: %r)" % nts)
+
+        print("an account folder linked back to the main one")
+        lnk_dir = os.path.join(TMP, ".claude-lnk")
+        os.makedirs(lnk_dir)
+        os.makedirs(os.path.join(TMP, ".claude", "projects"), exist_ok=True)
+        os.symlink(os.path.join(TMP, ".claude", "projects"), os.path.join(lnk_dir, "projects"))
+        gone_dir = os.path.join(TMP, ".claude-vanished")      # never created
+        server.setup.save_config({"setupComplete": True, "mainAccountLabel": "ML",
+                                  "accounts": [{"id": "dt", "label": "DT", "dir": dt_dir},
+                                               {"id": "lnk", "label": "LNK", "dir": lnk_dir},
+                                               {"id": "vanished", "label": "Vanished",
+                                                "dir": gone_dir}]})
+        server._mirror.clear()
+        serve_box(dict(BOX_ROW, id="acc003", agent="claude-lnk",
+                       claude="conv-1717|/home/aihub/AI-Hub"))
+        server._mirror_once()
+        lnk_main = os.path.join(TMP, ".claude", "projects", slug, "conv-1717.jsonl")
+        check(os.path.isfile(lnk_main) and not os.path.islink(os.path.join(lnk_dir, "projects", slug)),
+              "the link is followed: the copy is in the main folder it points at")
+        _, place, note = server._local_resume_place("claude-lnk")
+        check(place == os.path.realpath(os.path.join(TMP, ".claude", "projects")) and not note,
+              "and the resume place is the resolved folder, with no note (%s)" % place)
+
+        print("an account whose folder is missing on this Mac")
+        server._mirror.clear()
+        serve_box(dict(BOX_ROW, id="acc004", agent="claude-vanished",
+                       claude="conv-1818|/home/aihub/AI-Hub"))
+        import io as _io
+        import contextlib as _cl
+        logged = _io.StringIO()
+        with _cl.redirect_stderr(logged):
+            for _ in range(3):       # three mirror passes, the entry made due each time
+                server._mirror.get("acc004", {}).pop("mirrored_at", None)
+                server._mirror_once()
+            server._local_resume_place("claude-vanished")
+        check(logged.getvalue().count("is missing on this Mac") == 1,
+              "the missing folder is logged once, not every mirror pass (%d times)"
+              % logged.getvalue().count("is missing on this Mac"))
+        van_main = os.path.join(TMP, ".claude", "projects", slug, "conv-1818.jsonl")
+        check(os.path.isfile(van_main) and not os.path.exists(gone_dir),
+              "the copy goes to the main account's folder, and no account folder is made up")
+        box_goes_down()
+        res = server.lifeboat_restore(["vps:acc004"])
+        new9 = res["moved"].get("vps:acc004")
+        pane9 = lambda: tm._tmux("capture-pane", "-p", "-J", "-t", tm._sname(new9)).stdout or ""
+        end = time.time() + 10
+        while new9 and time.time() < end and "FAKECLAUDE --resume conv-1818" not in pane9():
+            time.sleep(0.25)
+        check(new9 and "--resume conv-1818" in pane9() and "CLAUDE_CONFIG_DIR" not in pane9(),
+              "it continues on the main account, where the copy is")
+        warn = " ".join(res.get("warnings") or [])
+        check("missing" in warn and "main account" in warn and gone_dir in warn,
+              "with a clear warning naming the folder (%r)" % warn)
+
         print("a box whose lifeboat is unavailable is flagged")
         serve_box(row6)
         real_full = server._vps_get_full
@@ -326,6 +462,18 @@ def main():
         check(st.get("vps_unsupported") is True and not st.get("vps_known"),
               "lifeboat 'unavailable' -> vps_unsupported (%s)"
               % {k: st.get(k) for k in ("vps_unsupported", "vps_known")})
+        print("the box version carries the deploy's git sha (r5 F5)")
+        real_call = server._vps_call
+        for reported, want in (("0.3.1+93761da", "0.3.1+93761da"),
+                               ("0.3.1+93761da.dirty", "0.3.1+93761da.dirty"),
+                               ("0.3.1", "0.3.1"), ("0.3.1+", None), ("0.3.1+a b", None)):
+            server._box_cache.update(at=0.0, answer=None)
+            server._vps_call = (lambda r: lambda m, path, timeout=None: (
+                200, __import__("json").dumps({"ok": True, "version": r}).encode(), None))(reported)
+            got = server.box_version().get("version")
+            check(got == want, "box reports %r -> shown as %r" % (reported, got))
+        server._vps_call = real_call
+        server._box_cache.update(at=0.0, answer=None)
     finally:
         tm._tmux("kill-server")
         shutil.rmtree(TMP, ignore_errors=True)
