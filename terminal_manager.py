@@ -3123,7 +3123,7 @@ def replay_bytes(view, sid=None):
 # holds these dicts. A viewer that stops reporting still ages out, so the window
 # still grows back when one leaves.
 _size_reports = {}            # sid -> {viewer: (cols, rows, ts)}
-_applied_size = {}            # sid -> (cols, rows) currently pushed to the view
+_applied_size = {}            # sid -> (view, cols, rows) last pushed to that view
 _size_lock = threading.Lock()
 SIZE_TTL = 6.0
 
@@ -3139,7 +3139,14 @@ def resize_session(sid, cols, rows, viewer=""):
         _size_reports[sid] = live
         tcols = min(e[0] for e in live.values())
         trows = min(e[1] for e in live.values())
-        if _applied_size.get(sid) == (tcols, trows):
+        # "Unchanged" only for the SAME live view. A view that died and was
+        # re-opened (a reattach, a stream that came back) starts at 80x24, and
+        # keyed by sid alone this cache would keep calling that "unchanged":
+        # the pane then sits cropped in the top-left corner of its window,
+        # lines cut off, until the user happens to change the window size.
+        cur = views.get(sid)
+        if (cur is not None and cur.alive
+                and _applied_size.get(sid) == (cur, tcols, trows)):
             return {"ok": True, "cols": tcols, "rows": trows, "unchanged": True}
 
     view = _get_view(sid, tcols, trows)
@@ -3158,7 +3165,7 @@ def resize_session(sid, cols, rows, viewer=""):
     # Keep the tmux window itself in step, so a reattach keeps the same geometry.
     _tmux("resize-window", "-t", _sname(sid), "-x", str(tcols), "-y", str(trows))
     with _size_lock:
-        _applied_size[sid] = (tcols, trows)
+        _applied_size[sid] = (view, tcols, trows)
     return {"ok": True, "cols": tcols, "rows": trows}
 
 

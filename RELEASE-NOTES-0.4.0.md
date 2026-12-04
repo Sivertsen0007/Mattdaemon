@@ -2,8 +2,10 @@ Mattdaemon 0.4.0 is a stability release with one new feature, the Agents panel. 
 
 Agents (new)
 - An Agents section in the sidebar lists your agents, with the same status dots as your sessions. Running agents sit on top; the rest fold away under Not running.
-- Click an agent to open it as its own session, on this Mac or on the VPS. Right-click for the choices.
+- Click an agent to open it as its own session, on this Mac or on the VPS.
 - Drag an agent onto a pane to show it there. If it is not running yet, it is started and lands in that pane.
+- An agent running on both the Mac and the VPS shows a mac and a vps label. Click either to go to that session.
+- Right-click an agent to open it on the Mac or the VPS, go to it, or close it.
 - Each agent shows its face, what it is busy with, and how many items are waiting for you. The list keeps itself up to date.
 - Connect your own agents in Settings > Agents.
 
@@ -43,6 +45,7 @@ Sessions and data safety
 - Session names are cleaned up as they are made, and renames stick.
 - Worktrees: the form shows the branch name before you press Create, and worktrees and their settings are written safely even when several are made at once.
 - If the engine stops responding, anything you type says it was not sent, instead of vanishing.
+- A session no longer sits small in the top corner of its pane, with its lines cut off, after a reconnect.
 
 Security
 - The engine only takes instructions from Mattdaemon's own window. A web page open in your browser can no longer send it commands.

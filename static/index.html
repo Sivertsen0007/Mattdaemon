@@ -332,6 +332,9 @@
   .sess .sname[contenteditable="true"]{outline:1px solid #45454b;border-radius:3px;padding:0 3px;cursor:text;white-space:nowrap;overflow:hidden}
   .sess .stag{font-size:10px;color:var(--inkDim);background:#1c1c1f;padding:2px 6px;border-radius:4px}
   .sess.active .stag{color:var(--inkMute);background:#28282c}
+  .sess .stag.ag-host{cursor:pointer;margin-left:2px}
+  .sess .stag.ag-host:hover{color:var(--ink);background:#333338}
+  .sess .stag.ag-host.on{color:var(--ink);background:#3a3a40}
   /* ---- drag to reorder ---- */
   .sess.dragging{opacity:.35}
   .sess.drop-before{box-shadow:inset 0 2px 0 var(--accent)}
@@ -4992,10 +4995,18 @@
       b.title = attn + ' waiting for you';
       row.appendChild(b);
     }
-    if (open.length) {
+    // One chip per place it runs. Open on both: each chip takes you to that one.
+    for (const s of open) {
       const tag = document.createElement('span');
+      const where = s.host === 'vps' ? 'vps' : 'mac';
       tag.className = 'stag';
-      tag.textContent = open.map(s => s.host === 'vps' ? 'vps' : 'mac').join('+');
+      tag.textContent = where;
+      if (open.length > 1) {
+        tag.classList.add('ag-host');
+        if (s.id === activeSid) tag.classList.add('on');
+        tag.title = 'Show the ' + (where === 'vps' ? 'VPS' : 'Mac') + ' session';
+        tag.addEventListener('click', ev => { ev.stopPropagation(); switchTo(s.id); });
+      }
       row.appendChild(tag);
     }
     row.addEventListener('click', ev => {
@@ -5085,10 +5096,6 @@
           { danger: true });
       }
     }
-    const sep2 = document.createElement('div');
-    sep2.className = 'sep';
-    agentCtx.appendChild(sep2);
-    add('Agent connections...', '&#9881;', () => openSettingsPane('agents'));
     agentCtx.classList.add('open');
     const w = agentCtx.offsetWidth, hgt = agentCtx.offsetHeight;
     agentCtx.style.left = Math.max(4, Math.min(ev.clientX, innerWidth - w - 6)) + 'px';
