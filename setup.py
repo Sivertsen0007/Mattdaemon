@@ -546,13 +546,246 @@ def remove_account(acc_id):
 
 
 def accounts_state(force=False):
-    """Each account with who it is signed in as - for the settings panel."""
+    """Each account with who it is signed in as - for the settings panel.
+    Claude accounts first, then Codex; `provider` says which is which."""
     out = []
     for a in accounts():
         auth = auth_state(force=force, config_dir=a["dir"] or None)
+        out.append(dict(a, provider="claude", loggedIn=bool(auth["loggedIn"]),
+                        email=auth["email"], plan=auth["plan"]))
+    for a in codex_accounts():
+        auth = codex_auth_state(force=force, codex_home=a["dir"] or None)
         out.append(dict(a, loggedIn=bool(auth["loggedIn"]), email=auth["email"],
                         plan=auth["plan"]))
     return out
+
+
+# ── Codex ──────────────────────────────────────────────────────────────────
+#
+# The same idea as the Claude accounts, on Codex's own switch: CODEX_HOME picks
+# the folder Codex keeps its login in. The main account is ~/.codex; an extra
+# one is ~/.codex-<id>, holding its own auth.json and its own session history,
+# with symlinks back to ~/.codex for the set-up (config.toml with its MCP
+# servers and sandbox, AGENTS.md, hooks.json, skills, rules), so every Codex
+# account works the same way and only who pays differs. In the app an extra
+# account is the agent `codex-<id>`.
+
+_CODEX_CANDIDATES = (
+    "~/.npm-global/bin/codex",
+    "/opt/homebrew/bin/codex",
+    "/usr/local/bin/codex",
+    "~/.local/bin/codex",
+)
+CODEX_MAIN_DIR = "~/.codex"
+CODEX_SHARED_ITEMS = ("config.toml", "AGENTS.md", "hooks.json", "skills",
+                      "rules", "prompts", "plugins")
+
+
+def codex_binary():
+    """Absolute path to the `codex` CLI, or "" if it is not installed."""
+    with _cache_lock:
+        ts, val = _cache.get("codexbin", (0.0, None))
+        if val is not None and time.time() - ts < _AUTH_TTL:
+            return val
+    found = shutil.which("codex") or ""
+    if not found:
+        for cand in _CODEX_CANDIDATES:
+            p = os.path.expanduser(cand)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                found = p
+                break
+    with _cache_lock:
+        _cache["codexbin"] = (time.time(), found)
+    return found
+
+
+def codex_version():
+    binp = codex_binary()
+    if not binp:
+        return ""
+    with _cache_lock:
+        ts, val = _cache.get("codexver", (0.0, None))
+        if val is not None and time.time() - ts < _VERSION_TTL:
+            return val
+    r = _run([binp, "--version"], 10, env=_codex_path_env(binp))
+    ver = (r.stdout or "").strip().splitlines()[0] if r and r.stdout else ""
+    with _cache_lock:
+        _cache["codexver"] = (time.time(), ver)
+    return ver
+
+
+def _codex_path_env(binp, codex_home=None):
+    """Codex ships as a node shim, so `node` has to be findable next to it even
+    when the .app was started with launchd's bare PATH."""
+    env = dict(os.environ)
+    extra = [os.path.dirname(binp), "/opt/homebrew/bin", "/usr/local/bin"]
+    env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "/usr/bin:/bin")])
+    if codex_home:
+        env["CODEX_HOME"] = codex_home
+    return env
+
+
+def _codex_identity(codex_home=None):
+    """(email, plan) from the login's id_token claims, or ("", "").
+
+    Only the JWT's public payload is read, for the two display fields; no token
+    leaves this function and nothing is logged."""
+    path = os.path.join(os.path.expanduser(codex_home or CODEX_MAIN_DIR), "auth.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        tok = ((data.get("tokens") or {}).get("id_token") or "")
+        part = tok.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        import base64
+        claims = json.loads(base64.urlsafe_b64decode(part.encode("ascii")))
+    except Exception:
+        return "", ""
+    auth = claims.get("https://api.openai.com/auth") or {}
+    return claims.get("email") or "", auth.get("chatgpt_plan_type") or ""
+
+
+def codex_auth_state(force=False, codex_home=None):
+    """Who this Codex folder is signed in as. Same shape as auth_state()."""
+    key = "codexauth:" + (codex_home or "")
+    with _cache_lock:
+        ts, val = _cache.get(key, (0.0, None))
+        if val is not None and not force and time.time() - ts < _AUTH_TTL:
+            return val
+    state = {"loggedIn": False, "email": "", "method": "", "plan": "", "source": ""}
+    binp = codex_binary()
+    if binp:
+        r = _run([binp, "login", "status"], 30, cwd=os.path.expanduser("~"),
+                 env=_codex_path_env(binp, codex_home))
+        text = ((r.stdout or "") + (r.stderr or "")) if r else ""
+        if r and r.returncode == 0 and "logged in" in text.lower():
+            email, plan = _codex_identity(codex_home)
+            state.update({"loggedIn": True, "email": email, "plan": plan,
+                          "method": "chatgpt" if "chatgpt" in text.lower() else "api key",
+                          "source": "cli"})
+    with _cache_lock:
+        _cache[key] = (time.time(), state)
+    return state
+
+
+def forget_codex_auth_cache():
+    with _cache_lock:
+        for k in [k for k in _cache if k.startswith("codexauth:")]:
+            _cache[k] = (0.0, None)
+
+
+def codex_login_command(switch=False, codex_home=None):
+    """The command to type into a session to sign Codex in (ChatGPT login)."""
+    binp = codex_binary()
+    if not binp:
+        return ""
+    quoted = shlex.quote(binp)
+    if codex_home:
+        quoted = "CODEX_HOME=%s %s" % (shlex.quote(codex_home), quoted)
+    if switch:
+        return "%s logout; %s login" % (quoted, quoted)
+    return "%s login" % quoted
+
+
+def codex_accounts(cfg=None):
+    """[{id, label, dir, agent, main, provider}] - the main Codex first."""
+    cfg = load_config() if cfg is None else cfg
+    out = [{"id": "main", "label": cfg.get("mainCodexLabel") or "Main",
+            "dir": "", "agent": "codex", "main": True, "provider": "codex"}]
+    for a in cfg.get("codexAccounts") or []:
+        if isinstance(a, dict) and a.get("id") and a.get("dir"):
+            out.append({"id": a["id"], "label": a.get("label") or a["id"],
+                        "dir": os.path.expanduser(a["dir"]),
+                        "agent": "codex-" + a["id"], "main": False,
+                        "provider": "codex"})
+    return out
+
+
+def codex_account_for_agent(agent):
+    for a in codex_accounts():
+        if a["agent"] == agent:
+            return a
+    return None
+
+
+def _link_codex_shared(path):
+    main = os.path.expanduser(CODEX_MAIN_DIR)
+    os.makedirs(path, exist_ok=True)
+    for item in CODEX_SHARED_ITEMS:
+        src, dst = os.path.join(main, item), os.path.join(path, item)
+        if os.path.exists(src) and not os.path.lexists(dst):
+            os.symlink(src, dst)
+
+
+def add_codex_account(label):
+    label = (label or "").strip()
+    sid = _slug(label)
+    if not sid:
+        return {"ok": False, "error": "Give the account a name, e.g. the company it is for."}
+    have = codex_accounts()
+    if len(have) >= MAX_ACCOUNTS:
+        return {"ok": False, "error": "You can have up to %d Codex accounts." % MAX_ACCOUNTS}
+    if sid == "main" or any(a["id"] == sid or a["label"].lower() == label.lower() for a in have):
+        return {"ok": False, "error": "There is already a Codex account called %s." % label}
+    path = os.path.expanduser("~/.codex-" + sid)
+    try:
+        _link_codex_shared(path)
+    except OSError as e:
+        return {"ok": False, "error": "Could not create %s: %s" % (path, e)}
+    extra = [a for a in (load_config().get("codexAccounts") or []) if isinstance(a, dict)]
+    extra.append({"id": sid, "label": label, "dir": "~/.codex-" + sid})
+    save_config({"codexAccounts": extra})
+    return {"ok": True, "account": codex_account_for_agent("codex-" + sid)}
+
+
+def rename_codex_account(acc_id, label):
+    label = (label or "").strip()
+    if not label:
+        return {"ok": False, "error": "A name cannot be empty."}
+    if acc_id == "main":
+        save_config({"mainCodexLabel": label})
+        return {"ok": True}
+    extra = [a for a in (load_config().get("codexAccounts") or []) if isinstance(a, dict)]
+    for a in extra:
+        if a.get("id") == acc_id:
+            a["label"] = label
+            save_config({"codexAccounts": extra})
+            return {"ok": True}
+    return {"ok": False, "error": "No such account."}
+
+
+def remove_codex_account(acc_id):
+    """Sign the account out and delete its folder. Never the main ~/.codex.
+    The folder holds only this account's own login and history plus symlinks,
+    so removing it cannot touch the shared config."""
+    if acc_id == "main":
+        return {"ok": False, "error": "The main Codex account cannot be removed."}
+    acc = next((a for a in codex_accounts() if a["id"] == acc_id), None)
+    if not acc:
+        return {"ok": False, "error": "No such account."}
+    binp = codex_binary()
+    if binp:
+        _run([binp, "logout"], 30, cwd=os.path.expanduser("~"),
+             env=_codex_path_env(binp, acc["dir"]))
+    path = acc["dir"]
+    if os.path.basename(path).startswith(".codex-") and os.path.isdir(path):
+        for name in os.listdir(path):
+            p = os.path.join(path, name)
+            if os.path.islink(p) or os.path.isfile(p):
+                os.unlink(p)
+            else:
+                shutil.rmtree(p, ignore_errors=True)
+        os.rmdir(path)
+    extra = [a for a in (load_config().get("codexAccounts") or [])
+             if isinstance(a, dict) and a.get("id") != acc_id]
+    save_config({"codexAccounts": extra})
+    forget_codex_auth_cache()
+    return {"ok": True}
+
+
+def any_account_for_agent(agent):
+    """The Claude or Codex account an agent name runs on, or None."""
+    return account_for_agent(agent) or codex_account_for_agent(agent)
 
 
 # ── setup state ────────────────────────────────────────────────────────────
@@ -602,6 +835,11 @@ def state(force_auth=False):
             "method": auth["method"],
             "plan": auth["plan"],
             "source": auth["source"],
+        },
+        "codex": {
+            "installed": bool(codex_binary()),
+            "path": codex_binary(),
+            "version": codex_version(),
         },
         "accounts": accounts_state(force=force_auth),
         "maxAccounts": MAX_ACCOUNTS,

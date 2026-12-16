@@ -112,6 +112,10 @@ need_clear_blocking() {
 # session finished. Bounded with tail so a transcript that has grown to tens of
 # megabytes over a long session is not read end to end on every Stop.
 last_said() {
+  # Codex hands its last answer to Stop directly; Claude only gives a transcript.
+  _la="$(printf '%s' "$JSON" | jq -r '.last_assistant_message // empty' 2>/dev/null \
+         | grep -v '^[[:space:]]*$' | head -n 1)"
+  [ -n "$_la" ] && { printf '%s\n' "$_la"; return 0; }
   _tp="$(printf '%s' "$JSON" | jq -r '.transcript_path // empty' 2>/dev/null)"
   [ -n "$_tp" ] && [ -r "$_tp" ] || return 0
   tail -n 400 "$_tp" 2>/dev/null \

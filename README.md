@@ -24,7 +24,7 @@ loopback only. Carries nobody's account.
 |---|---|
 | **Start here** | [Install](#install) · [Updates](#updates) · [What it is](#what-it-is) · [Two ways to run it](#two-ways-to-run-it) · [First run](#first-run) |
 | **How it works** | [Architecture](#architecture) · [The four pieces](#the-four-pieces) · [A keystroke's journey](#a-keystrokes-journey) · [Session state](#session-state-what-the-dots-mean) · [Status hooks](#the-hooks-that-make-the-dots-honest) |
-| **Features** | [The window](#the-window) · [Copy and paste](#copy-and-paste) · [Handover: Mac to VPS](#handover-mac-to-vps) · [Handover: VPS to Mac](#handover-vps-to-mac) · [Uploads](#uploads) |
+| **Features** | [The window](#the-window) · [Copy and paste](#copy-and-paste) · [Handover: Mac to VPS](#handover-mac-to-vps) · [Handover: VPS to Mac](#handover-vps-to-mac) · [Agent collaboration](#agent-collaboration-agents-talking-to-each-other) · [Uploads](#uploads) |
 | **Operating it** | [File access, once](#file-access-granted-once-not-every-week) · [Configuration](#configuration) · [Give it to someone else](#give-it-to-someone-else) |
 | **Reference** | [HTTP API](#http-api) · [Constants](#constants-that-matter) · [Repository](#repository-and-git-setup) · [Testing](#testing) · [Troubleshooting](#troubleshooting) · [Design decisions](#design-decisions) |
 
@@ -446,6 +446,12 @@ Nothing is ever updated silently.
   which both added one you had not asked for and left you to undo it if you wanted a
   different one there. Narrowing keeps what it hides, so going back up finds the wall
   as you left it.
+- **A sidebar you can size or hide.** Drag the sidebar's right edge to make it wider
+  (up to half the window) or narrower (down to 200 px), and the terminals take the
+  space. Drag it past the narrow end, or double-click the edge, and it folds away
+  completely; the ▤ button at the left of the terminal header, or ⌘\, brings it
+  back. The width and whether it is hidden survive a reload. Focus mode keeps its
+  own rule: the list is hidden there, and its ▤ button shows it for the moment.
 - **Pop-out windows** - drag a session out and it gets a real window, which can live
   on a second monitor. Same page, same server, `?solo=<sid>` - no second terminal
   implementation to keep in step. The shell is a tmux session and outlives any window
@@ -461,6 +467,17 @@ Nothing is ever updated silently.
   have closed the tab. It is hidden until that session has made something.
 - **Right-click a session** - rename, save for later, close, and whichever handover
   direction applies.
+- **One agent, several sessions.** Right-click an agent in the Agents panel and pick
+  **Open another on the VPS** (or **on this Mac**) to start one more session of it
+  next to the one already running there, for a second task in parallel. Each is its
+  own tmux session, numbered on its machine (*Shop API*, then *Shop API 2*, *Shop API
+  3*; a closed one's number is used again), and listed as its own row under the
+  agent's row, VPS first, then this Mac. Closing one leaves the others running.
+- **Name an agent's sessions.** Double-click (or right-click > Rename) one of the
+  session rows under an agent to give it a name of its own, say *local*, *VPS* or
+  *testing*. Only that row (and the agent's menu) shows it: the session keeps its own
+  name, so it stays the agent's. Clear the name to go back to the agent's. Names are
+  kept in this app, per session, like folders.
 - **Survives sleep.** A Mac waking up leaves a TCP connection that is gone without
   either end being told. The SSE relay times out after 45 s (three missed 15 s pings)
   and the front end reconnects, instead of staring at a frozen terminal.
@@ -651,6 +668,172 @@ machine's folder layout is nobody else's.
 
 ---
 
+## Agent collaboration: agents talking to each other
+
+Agents from one connection (Settings > Agents) can talk to each other while they
+work, each in its own session, on this Mac or the VPS. **The agents start the
+conversation themselves**, with their own room tool (one says something to
+another, invites a third, or asks for a partner); you never open a room in
+Mattdaemon. Mattdaemon does not know what a room is either: your tool does. A
+connection opts in with a `collab` block that names the commands Mattdaemon runs
+to watch the rooms (plus one way to read a room's thread):
+
+```jsonc
+"collab": {
+  // prints every open room as JSON (shape below)
+  "statusCommand": "my-rooms status --json",
+  // closes one; stdin: {"room": "<id>", "summary": "..."}  (optional: without it
+  // the app cannot close a conversation, the agents still can)
+  "closeCommand":  "my-rooms close --stdin-json",
+  // the thread, one JSON message per line: either a command (stdin: {"room": "<id>"})...
+  "readCommand":   "my-rooms cat --stdin-json",
+  // ...or where the file is, on "local" or "vps" (read through the box's /api/terminal/file)
+  "roomFile":      "/srv/rooms/{room}.jsonl",
+  "roomFileHost":  "vps"
+}
+```
+
+An `openCommand` from an older block is still accepted and ignored.
+
+- **No value is ever part of a command line.** The commands take no placeholders
+  (Settings refuses any `{name}` in them); the room and the summary you type go to
+  the command's **stdin** as one JSON object on one line, UTF-8, at most 64 KB, and
+  are never logged. So a summary full of quotes, `$(...)`, backticks or `;` cannot
+  run anything, here or on another machine, however the command is written.
+- **Through ssh**, stdin passes unchanged, so a tool on the box is simply
+  `ssh -o BatchMode=yes box 'cd /srv/tool && my-rooms close --stdin-json'`. The
+  command line is your own fixed text, so quote it however you like. The far side
+  runs it with your **login shell there, which must be POSIX** (sh, bash, zsh,
+  dash); the same goes for the box sessions Mattdaemon types its own lines into.
+- The only placeholder anywhere is `{room}` in `roomFile`: a room id, which must
+  match `[a-z0-9-]{6,40}` exactly, in a path, never in a shell.
+- The commands run on this Mac, in the connection's folder, with a time limit.
+
+**Status JSON** (what `statusCommand` prints):
+
+```json
+{"rooms": [{"id": "c-20261204-ab12", "client": "acme", "goal": "...", "card": null,
+            "status": "open", "last_n": 7, "opened_by": "website@box",
+            "members": [{"agent": "website", "where": "box", "unread": 0,
+                         "session": "tmux:web-3f2a9c", "invited": false},
+                        {"agent": "tracking", "where": null, "unread": 2,
+                         "session": null, "invited": true}],
+            "asks": [{"n": 6, "from": "website@box", "agent": "tracking", "on": "mac",
+                      "brief": "...", "at": 1764835200}]}]}
+```
+
+`where`/`on` is `mac` or `box`; an invited member that has not joined yet has
+`where: null` (its machine is not known). A member's `session` is where its room
+tool last ran (see Nudges; it matches `[A-Za-z0-9][A-Za-z0-9:._@/+-]{0,119}`, anything
+else is treated as not given) and `invited` is true until it has joined; an older
+tool that sends neither still works (no session known, joined). A thread line is
+`{"n", "at", "from": "<agent>@<mac|box>" | "system", "kind": "say"|"join"|"leave"|"invite"|"ask-partner"|"close", "text", "ask"?}`;
+the popover shows `join`, `leave` and `invite` as quiet system lines.
+
+**What you see.** Rooms come only from the status command: it runs every 10 s
+while a connection has an open room and every 30 s while it has none - one run at
+a time, with a time limit, backing off (20, 40, ... up to 120 s) while it fails,
+for example when the box is unreachable. While an agent is in an open room its row
+in the Agents panel says **talking with Beta (box)** (or with several). Click that
+line for a small read-only popover with the thread: sender (with `@mac`/`@box`),
+time and text, always as text, never as HTML. **Close conversation** there asks
+for a one-line summary and runs `closeCommand` with it. Rooms the status command
+no longer reports are gone from the app.
+
+**Which session a member is.** Every session Mattdaemon starts gets
+`MATTDAEMON_SESSION=<its id>` in its environment (an agent started from its row,
+and every Mac session; a box session started from the box's own page has none), and
+the room tool records it on the member as `session`; outside one it records
+`tmux:<tmux session name>`. Mattdaemon maps it back: a Mattdaemon id as it is,
+`tmux:web-<id>` on the box to that box session, `tmux:<name>` on this Mac to the
+session with that tmux name. When the member gives none, or names one that is not
+running, or names a session that is not this agent's own (another agent's row),
+it falls back to the agent's **one** running session on that machine
+(on either machine for an invited member whose machine is not known yet). With
+two it never guesses: that member is not nudged.
+
+**Nudges.** When a member's session is **idle** (its dot is green) and the status
+says it has unread messages, Mattdaemon types one line naming the latest sender
+(read off the thread) and how to answer it, so the agent answers its colleague
+rather than you:
+
+```
+Mattdaemon: alpha wrote to you - read it with collab.py read and answer with collab.py say alpha '...'
+```
+
+When the sender is not known, or its id is not a plain agent id
+(`[a-z0-9][a-z0-9_-]{0,40}`), the line is
+
+```
+Mattdaemon: new message in your collab room - read it with collab.py read
+```
+
+Then Enter, once per new batch of messages (it remembers the room's last message
+number it nudged for). It never types anything else into a session, and never the
+room's own text. It never types over a draft either: the member's screen must show
+Claude's input box with nothing typed in it (a dim placeholder hint, with or without
+the cursor on it, counts as empty; a letter under the cursor with no dim hint in the
+box is typing), or the nudge waits for a later poll - the Enter
+would otherwise send the draft. The box is read again after the line goes in, and
+the Enter is sent only if it holds that line and nothing else, so text you type at
+that moment is never submitted; if you typed in front of the line, the line is
+taken back out exactly. A member whose pane is back at a plain shell (its agent
+ended) is never nudged.
+
+On this Mac the engine reads the pane itself. **A box pane is read by the page**,
+because the box has no route that hands out a pane's text: for every box member a
+nudge is due for, the page keeps that session on its output stream - the pane on
+screen when there is one, otherwise a hidden pane made just for this (never
+mounted, drawn larger than any real window so the box's screen is not wrapped,
+and reporting no size, so it cannot shrink the box's window). It reads the input
+box there, asks the engine for the line, then reads it again against exactly the
+line the engine typed: every 0.4 s for up to 10 s while the box shows nothing yet
+or only the start of the line (a box a round trip or two away), the Enter as soon as
+it shows the whole line, the take-back if other text came in front of it, and never
+an Enter on a guess.
+The hidden pane goes once the nudge is done. So a box member is nudged whether or
+not its pane is on screen, as long as the Mattdaemon window is open.
+
+**Notices.** A member with unread messages and **no** running session on its
+machine shows a notice "**Alpha wrote to Beta**" with **Open**. For an invited
+member whose machine is not known yet the notice offers **Open on the box** (first
+while the box is online) and **Open on the Mac**, so you pick (with the setting below on, it starts on the box
+when it can run there and the box is online, else here). A pending ask for a
+partner is a notice too ("Alpha asks for Gamma on the box", with the brief). Only
+your click starts the agent (unless you turn the setting below on): on that machine, in
+the room (`MATTDAEMON_ROOM=<room id>` exported in front of the connection's Start
+with line, together with `MATTDAEMON_SESSION`), and for an ask with the brief
+written to a file the same safe way as a handover brief (an `0600` file on this
+Mac; base64 typed with history off on the box), whose path is passed as
+`MATTDAEMON_BRIEF`. The brief's text is never typed. The launched command should
+read that file (and may delete it); Mattdaemon deletes it 10 minutes after the
+start in any case (on the box a `nohup` reaper started with the session; on this
+Mac its own sweep, and at once when the last room closes), and a box write that
+fails half way removes its pieces. A notice is opened once: a second click finds it
+handled, and an opened ask does not come back. Settings > Agents > Agent
+collaboration has **Open partner sessions automatically**, off by default; with it
+on, a start that fails is tried at most 3 times, 30 and 60 s apart, and a notice
+that got a session (even one that could not be set up) never gets a second.
+
+The thread is read only when the room has moved on, at most every 30 s while no
+status is known, and a room whose thread cannot be read waits 8, 16, ... up to
+120 s between tries. What this Mac remembers about a room (the batches it nudged
+for, the notices it handled) is kept in `collab-rooms.json` next to the config file.
+
+### Browser bridge
+
+Agents that drive a browser often go through a small local bridge (a WebSocket
+server a browser extension connects to). Settings > Agents > Browser bridge can
+show its status as a dot in the Agents panel - a TCP connect to its address, by
+default `ws://127.0.0.1:8777`, nothing is sent - and, if you give it a start
+command and tick **Keep it running**, start it when nothing listens (at app start
+and whenever it dies), never more than once every 30 s. All of it is off by
+default. Its output goes to `Mattdaemon/browser-bridge.log` in the app's log folder
+(`~/Library/Logs`): the folder is made `0700` and the file is never opened through a
+symlink.
+
+---
+
 ## Uploads
 
 Paste a screenshot, drop a file from Finder, or press **Attach**: the bytes go to the
@@ -823,6 +1006,22 @@ prefix on a session id routes the same call through the proxy to the box instead
 | `POST` | `/api/terminal/upload` | Base64 file into the session's `.uploads` (5 MB cap). |
 | `POST` | `/api/terminal/send-to-vps` | Mac → VPS handover. |
 | `POST` | `/api/terminal/bring-from-vps` | VPS → Mac handover. |
+
+### Agent collaboration
+
+| Method | Path | Does |
+|---|---|---|
+| `GET` | `/api/collab/rooms` | The open rooms the status commands report, with members, notices, box nudges due and settings. |
+| `GET` | `/api/collab/thread?room=&after=` | A room's messages after number `after`. |
+| `GET` | `/api/collab/bridge` | The browser bridge's state. |
+| `POST` | `/api/collab/close` | `{room, summary}` - run closeCommand. |
+| `POST` | `/api/collab/wake` | `{room, agent, where}` - start a member that has news and no session, in the room, once. |
+| `POST` | `/api/collab/ask/open` | `{room, n}` - start the partner an ask names, once. |
+| `POST` | `/api/collab/ask/dismiss` | `{room, n}` - mark an ask handled without starting anyone. |
+| `POST` | `/api/collab/nudge` | `{sid, n}` - the page saw a box member's input box empty: type the line, if still due. |
+| `POST` | `/api/collab/nudge/enter` | `{sid, n}` - the page saw the box holds the line and nothing else: send the Enter. |
+| `POST` | `/api/collab/nudge/undo` | `{sid, n}` - the operator typed in front of the line: take exactly it back out. |
+| `POST` | `/api/collab/settings` | `{autoOpenPartners, browserBridge: {show, url, startCommand, keepRunning}}`. |
 
 ### Setup
 

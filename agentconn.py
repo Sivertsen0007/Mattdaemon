@@ -26,6 +26,21 @@ Discovery always runs on this Mac (a VPS-only connection uses `url`, or a
 folder that is synced to the Mac); "Runs on" only decides where the session
 starts. A folder can carry a ready-made connection in mattdaemon-agents.json,
 which Settings offers to add.
+
+A connection may also carry a "collab" block, for agent collaboration (agents
+of one connection talking in rooms they open themselves, see collabrooms.py). Mattdaemon only runs the
+commands it names; what a room is lives entirely in the user's own tool:
+
+    statusCommand  prints every open room as JSON (see parse_status)
+    openCommand    no longer used: agents open their own rooms (still accepted)
+    closeCommand   closes one                                    (optional)
+    readCommand    prints a room's thread as JSON lines          (optional)
+    roomFile       or: where the thread file is, e.g. /srv/rooms/{room}.jsonl
+    roomFileHost   "local" or "vps": which machine roomFile is on
+
+Commands take no placeholders. The values (agents, client, goal, card; room,
+summary) go to the command's stdin as one JSON object, so nothing typed in
+Mattdaemon is ever part of a command line, here or on the far side of ssh.
 """
 import glob
 import hashlib
@@ -46,7 +61,7 @@ COMMAND_TIMEOUT = 15
 _FIELD_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _ID_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 IMAGE_MAX = 150_000          # bytes of a data: image (a face, not a photo album)
-_IMAGE_RE = re.compile(r"^(data:image/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+|https://\S+)$")
+_IMAGE_RE = re.compile(r"^(data:image/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+|https://\S+)\Z")
 _AVATAR_FILES = (("avatar.svg", "svg+xml"), ("avatar.png", "png"), ("avatar.jpg", "jpeg"),
                  ("avatar.jpeg", "jpeg"), ("avatar.webp", "webp"))
 STATUS_MAX = 120             # characters of an agent's status line
@@ -110,6 +125,8 @@ def normalise(conn, taken=()):
             raise ConnError("the address must start with http:// or https://")
         if conn.get("token"):
             out["token"] = str(conn["token"])
+    if conn.get("collab"):
+        out["collab"] = normalise_collab(conn["collab"], hosts)
     if kind != "url" and not out["folder"]:
         raise ConnError("pick the folder the agents live in")
     if not out["launch"] and not DEFAULT_LAUNCH[kind] and kind == "url":
@@ -260,7 +277,7 @@ def _parse_listing(raw, where):
             continue
         clean = {}
         for k, v in item.items():
-            if isinstance(k, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) \
+            if isinstance(k, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*\Z", k) \
                     and isinstance(v, (str, int, float)) and not isinstance(v, bool):
                 clean[k] = str(v)[:IMAGE_MAX if k == "image" else 300]
         clean.setdefault("name", clean["id"])
@@ -353,7 +370,7 @@ def discover(conn):
             a.pop("image", None)
         _status_fields(a)
         a["avatar"] = a.get("avatar") or _avatar(a.get("name") or a["id"])
-        a["color"] = a.get("color") if re.match(r"^#[0-9A-Fa-f]{3,8}$", a.get("color") or "") \
+        a["color"] = a.get("color") if re.match(r"^#[0-9A-Fa-f]{3,8}\Z", a.get("color") or "") \
             else _color(conn["id"] + "/" + a["id"])
     return agents, None
 
@@ -397,3 +414,256 @@ def launch_line(conn, agent, folder):
     if folder:
         line = "cd %s && %s" % (_cd_target(folder), line)
     return "clear; " + line
+
+
+# ── working together (collab rooms) ─────────────────────────────────────────
+
+COLLAB_COMMANDS = ("statusCommand", "openCommand", "closeCommand", "readCommand")
+COLLAB_MAX = 2000              # characters of one command
+STDIN_MAX = 64 * 1024          # bytes of the JSON a command gets on stdin
+# \Z, never $: "$" also matches before a trailing newline, so "abcdef\n" passed.
+ROOM_RE = re.compile(r"^[a-z0-9-]{6,40}\Z")
+# Anything that looks like a template placeholder, {name} or {name:mod}. A
+# shell's own ${NAME} is not one.
+_PLACEHOLDER_RE = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)(?::[A-Za-z]+)?\}")
+_ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*\Z")
+VALUE_MAX = {"goal": 500, "summary": 4000, "card": 120, "client": 120, "agent": 80, "room": 40}
+# What each command is given on stdin (it is never put into the command line).
+STDIN_FIELDS = {"openCommand": ("agents", "client", "goal", "card"),
+                "closeCommand": ("room", "summary"),
+                "readCommand": ("room",)}
+
+
+def normalise_collab(raw, hosts="local"):
+    """A connection's "collab" block as stored. Raises ConnError when it
+    could not work: not an object, an unknown key, a missing status or open
+    command, a line break, or a {placeholder} in a command. Values never go
+    into a command line; each command gets them as JSON on its stdin."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise ConnError("Agent collaboration must be JSON, e.g. {\"statusCommand\": \"...\"}")
+    if not isinstance(raw, dict):
+        raise ConnError("Agent collaboration must be an object")
+    known = set(COLLAB_COMMANDS) | {"roomFile", "roomFileHost"}
+    extra = sorted(k for k in raw if k not in known)
+    if extra:
+        raise ConnError("Agent collaboration has an unknown key: %s (known: %s)"
+                        % (", ".join(extra), ", ".join(sorted(known))))
+    out = {}
+    for key in COLLAB_COMMANDS:
+        val = raw.get(key)
+        if val is None or str(val).strip() == "":
+            continue
+        if not isinstance(val, str):
+            raise ConnError("Agent collaboration: %s must be text" % key)
+        val = val.strip()
+        if "\n" in val or "\r" in val or len(val) > COLLAB_MAX:
+            raise ConnError("Agent collaboration: %s must be one line of at most %d characters"
+                            % (key, COLLAB_MAX))
+        m = _PLACEHOLDER_RE.search(val)
+        if m:
+            fields = STDIN_FIELDS.get(key)
+            raise ConnError(
+                "Agent collaboration: %s has a placeholder (%s). Commands take no placeholders: "
+                "%s, so nothing typed in Mattdaemon is ever part of a command line. "
+                "Remove it and have the command read stdin (e.g. collab.py open --stdin-json)"
+                % (key, m.group(0),
+                   "Mattdaemon writes %s to the command's stdin as one JSON object"
+                   % ", ".join(fields) if fields else "this command is given nothing"))
+        out[key] = val
+    # Agents open their own rooms now: only the status command is needed. An
+    # openCommand from an older block is still accepted (and unused).
+    if "statusCommand" not in out:
+        raise ConnError("Agent collaboration needs a statusCommand")
+    rf = str(raw.get("roomFile") or "").strip()
+    if rf:
+        if "{room}" not in rf:
+            raise ConnError("Agent collaboration: roomFile must contain {room}")
+        if not (rf.startswith("/") or rf.startswith("~/")) or ".." in rf.split("/"):
+            raise ConnError("Agent collaboration: roomFile must be an absolute path (or ~/...)")
+        if any(m.group(0) != "{room}" for m in _PLACEHOLDER_RE.finditer(rf)):
+            raise ConnError("Agent collaboration: roomFile can only use {room}")
+        out["roomFile"] = rf
+        host = raw.get("roomFileHost") or ("vps" if hosts in ("vps", "both") else "local")
+        if host not in ("local", "vps"):
+            raise ConnError("Agent collaboration: roomFileHost must be local or vps")
+        out["roomFileHost"] = host
+    return out
+
+
+def clean_value(name, value):
+    """A value as it goes to a command: text on one line, no control
+    characters, cut to its length limit."""
+    text = "" if value is None else str(value)
+    text = "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in text)
+    text = " ".join(text.split())
+    return text[:VALUE_MAX.get(name, 500)]
+
+
+def stdin_json(key, values):
+    """The bytes a collab command gets on stdin: its fields (STDIN_FIELDS) as
+    one JSON object, UTF-8, one line. `agents` is a list of ids. Raises
+    ConnError when a field is missing or the whole is over STDIN_MAX."""
+    obj = {}
+    for f in STDIN_FIELDS.get(key, ()):
+        if f not in values:
+            raise ConnError("%s needs %s" % (key, f))
+        if f == "agents":
+            obj[f] = [clean_value("agent", a) for a in values[f]]
+        else:
+            obj[f] = clean_value(f, values[f])
+    data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(data) > STDIN_MAX:
+        raise ConnError("the values for %s are over %d KB" % (key, STDIN_MAX // 1024))
+    return data
+
+
+def room_file(collab, room):
+    """The thread file of `room`, or None when the block names none."""
+    if not collab.get("roomFile") or not ROOM_RE.match(room or ""):
+        return None
+    return collab["roomFile"].replace("{room}", room)
+
+
+def parse_room_answer(raw):
+    """The room id an openCommand printed: {"room": "<id>"} on some line, the
+    last one wins. ConnError when there is none or it is not a room id."""
+    room = None
+    for line in (raw or "").splitlines()[::-1]:
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("room"):
+            room = str(data["room"])
+            break
+    if room is None:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("room"):
+                room = str(data["room"])
+        except ValueError:
+            pass
+    if room is None:
+        raise ConnError("the open command did not print {\"room\": \"<id>\"}")
+    if not ROOM_RE.match(room):
+        raise ConnError("the open command printed a room id that is not one: %r" % room[:60])
+    return room
+
+
+def _int(v, default=0):
+    try:
+        if isinstance(v, bool):
+            return default
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+# What a member's "session" may look like: a Mattdaemon sid (vps:<id> or a
+# bare id) or "tmux:<session name>". Anything else is treated as not given.
+_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._@/+-]{0,119}\Z")   # the room tool's rule
+
+
+def _where(v):
+    return v if v in ("mac", "box") else None
+
+
+def parse_status(raw):
+    """The rooms a statusCommand printed, cleaned: ids that are room ids,
+    members with a whole unread count, asks with a brief. Raises ConnError
+    when it is not JSON with a list of rooms."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ConnError("the status command did not answer with JSON")
+    rooms = data.get("rooms") if isinstance(data, dict) else None
+    if not isinstance(rooms, list):
+        raise ConnError("the status command answered, but not with {\"rooms\": [...]}")
+    out = []
+    for r in rooms[:50]:
+        if not isinstance(r, dict) or not ROOM_RE.match(str(r.get("id") or "")):
+            continue
+        members = []
+        for m in (r.get("members") or [])[:20] if isinstance(r.get("members"), list) else []:
+            # An invited member that has not joined yet has where null: its
+            # machine is not known until it joins.
+            if isinstance(m, dict) and m.get("agent") and (
+                    _where(m.get("where")) or (m.get("where") is None and m.get("invited") is True)):
+                # session and invited are newer: a room tool that does not send
+                # them reads as "no session known" and "joined".
+                sess = m.get("session")
+                sess = sess if isinstance(sess, str) and sess.strip() else None
+                if sess is not None and not _SESSION_RE.match(sess):
+                    sess = None
+                members.append({"agent": str(m["agent"])[:80], "where": _where(m.get("where")),
+                                "unread": max(0, _int(m.get("unread"))),
+                                "session": sess, "invited": m.get("invited") is True})
+        asks = []
+        for a in (r.get("asks") or [])[:20] if isinstance(r.get("asks"), list) else []:
+            if isinstance(a, dict) and a.get("agent") and _where(a.get("on")) \
+                    and _int(a.get("n"), -1) >= 0:
+                asks.append({"n": _int(a["n"]), "from": str(a.get("from") or "")[:120],
+                             "agent": str(a["agent"])[:80], "on": a["on"],
+                             "brief": str(a.get("brief") or "")[:64000],
+                             "at": a.get("at") if isinstance(a.get("at"), (int, float)) else None})
+        out.append({"id": r["id"], "client": str(r.get("client") or "")[:120],
+                    "goal": str(r.get("goal") or "")[:500],
+                    "card": str(r.get("card") or "")[:120] if r.get("card") else "",
+                    "status": "closed" if r.get("status") == "closed" else "open",
+                    "opened_by": str(r.get("opened_by") or "")[:120],
+                    "members": members, "asks": asks,
+                    "last_n": max(0, _int(r.get("last_n")))})
+    return out
+
+
+THREAD_KINDS = ("say", "join", "leave", "invite", "ask-partner", "close")
+THREAD_MAX = 500               # messages kept for the room pane
+
+
+def parse_thread(raw):
+    """A room's .jsonl as a list of messages, oldest first. Lines that are not
+    a message are skipped, never fatal (a line half written is the newest)."""
+    out = []
+    for line in (raw or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(m, dict) or _int(m.get("n"), -1) < 1:
+            continue
+        msg = {"n": _int(m["n"]), "at": m.get("at") if isinstance(m.get("at"), (int, float)) else None,
+               "from": str(m.get("from") or "")[:120],
+               "kind": m.get("kind") if m.get("kind") in THREAD_KINDS else "say",
+               "text": str(m.get("text") or "")[:20000]}
+        ask = m.get("ask")
+        if msg["kind"] == "ask-partner" and isinstance(ask, dict) and _where(ask.get("on")):
+            msg["ask"] = {"agent": str(ask.get("agent") or "")[:80], "on": ask["on"],
+                          "brief": str(ask.get("brief") or "")[:64000]}
+        out.append(msg)
+    out.sort(key=lambda x: x["n"])
+    return out[-THREAD_MAX:]
+
+
+def with_env(line, env):
+    """A launch line (from launch_line) with `export K=V ...;` put in front of
+    the start, after the clear, so every command it runs sees them. Names
+    must be shell names; values are shell-quoted."""
+    if not env:
+        return line
+    parts = []
+    for k in sorted(env):
+        if not _ENV_NAME_RE.match(k):
+            raise ConnError("not an environment variable name: %r" % k)
+        parts.append("%s=%s" % (k, shlex.quote(str(env[k]))))
+    head = "clear; "
+    rest = line[len(head):] if line.startswith(head) else line
+    return head + "export " + " ".join(parts) + "; " + rest

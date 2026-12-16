@@ -69,6 +69,23 @@ cp ../lifeboat.py "$APP/Contents/Resources/lifeboat.py"
 cp ../updater.py "$APP/Contents/Resources/updater.py"
 cp ../bugreport.py "$APP/Contents/Resources/bugreport.py"
 cp ../agentconn.py "$APP/Contents/Resources/agentconn.py"
+cp ../collabrooms.py "$APP/Contents/Resources/collabrooms.py"
+cp ../browserbridge.py "$APP/Contents/Resources/browserbridge.py"
+# The browser agent (extension + bridge + MCP server). Code only: its audit
+# log, skills and tunnel key live in Application Support, never in the bundle.
+# ws (the bridge's one dependency) is not in git: npm ci installs exactly the
+# version pinned in browser/package-lock.json.
+if [[ ! -f ../browser/node_modules/ws/package.json ]]; then
+    echo "==> Installing the browser agent's dependency (npm ci)"
+    ( cd ../browser && npm ci --omit=dev --no-audit --no-fund ) || { echo "!! npm ci failed in browser/" >&2; exit 1; }
+fi
+rm -rf "$APP/Contents/Resources/browser"
+rsync -a --exclude out --exclude skills --exclude test --exclude 'tunnel/config.json' \
+    --exclude '*.log' ../browser/ "$APP/Contents/Resources/browser/"
+if [[ ! -f "$APP/Contents/Resources/browser/node_modules/ws/package.json" ]]; then
+    echo "!! browser/node_modules/ws is missing - run npm ci in browser/" >&2
+    exit 1
+fi
 echo "$VERSION" > "$APP/Contents/Resources/VERSION"
 rm -rf "$APP/Contents/Resources/static"
 cp -R ../static "$APP/Contents/Resources/static"
@@ -99,6 +116,52 @@ fi
 echo "==> Verifying the bundled engine imports"
 if ! ( cd "$APP/Contents/Resources" && python3 -c "import sys; sys.path.insert(0, 'hooks'); import terminal_worktree, terminal_manager, setup, updater, bugreport, hookinstall; assert hookinstall.load_manifest('hooks')['version']" ); then
     echo "!! the bundled engine does not import - a module is missing from the copy list above" >&2
+    exit 1
+fi
+# 2a'. The list above is hand-written too, so it can miss a new module just
+#      like the copy list did (0.4.x shipped without collabrooms.py and the app
+#      opened blank). Read every bundled .py, collect every module it imports
+#      (top-level and inside functions), and fail when one of them is a project
+#      module (../<name>.py) that is not in the bundle.
+echo "==> Verifying every project module the engine imports is bundled"
+if ! python3 - "$APP/Contents/Resources" .. <<'PY'
+import ast, os, sys
+res, src = sys.argv[1], sys.argv[2]
+local = {f[:-3] for f in os.listdir(src) if f.endswith(".py")}
+bundled = set()
+for d in (res, os.path.join(res, "hooks")):
+    if os.path.isdir(d):
+        bundled |= {f[:-3] for f in os.listdir(d) if f.endswith(".py")}
+missing = {}
+for d in (res, os.path.join(res, "hooks")):
+    if not os.path.isdir(d):
+        continue
+    for f in sorted(os.listdir(d)):
+        if not f.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(d, f), encoding="utf-8").read(), f)
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module.split(".")[0]]
+            for n in names:
+                if n in local and n not in bundled:
+                    missing.setdefault(n, set()).add(f)
+for n, users in sorted(missing.items()):
+    print(f"!! {n}.py is imported by {', '.join(sorted(users))} but not copied into the app", file=sys.stderr)
+sys.exit(1 if missing else 0)
+PY
+then
+    echo "!! add the missing module(s) to the copy list in step 2 - refusing to build" >&2
+    exit 1
+fi
+# 2a''. Last line of defence: start the bundled engine for real and require it
+#       to get past its imports (a syntax error or any other import-time crash
+#       is a blank app too). --help exits right after argparse, after imports.
+if ! ( cd "$APP/Contents/Resources" && python3 server.py --help >/dev/null ); then
+    echo "!! the bundled server.py crashes on start - refusing to build" >&2
     exit 1
 fi
 

@@ -187,8 +187,9 @@ def main():
         cx = tm.start_session(name="codex brief", cwd=TMP, autostart=True, agent="codex",
                               brief="--yolo then the brief")
         got = wait_for(lambda: read(OUT + ".codex"))
-        check(cx.get("ok") and got == "[--][--yolo then the brief]",
-              "codex is started as `codex -- <brief>` (%r)" % got)
+        check(cx.get("ok") and (got or "").endswith("[--][--yolo then the brief]")
+              and (got or "").startswith("[--add-dir]["),
+              "codex is started as `codex --add-dir <working folder> -- <brief>` (%r)" % got)
         tm._tmux("kill-session", "-t", tm._sname(cx["session"]["id"]))
 
         print("\nTHE TRUST WATCHER STOPS ONCE THE AGENT IS READY")

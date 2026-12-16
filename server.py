@@ -85,6 +85,8 @@ if HOOKS_SRC not in sys.path:
     sys.path.insert(1, HOOKS_SRC)
 import hookinstall  # noqa: E402
 import agentconn  # noqa: E402
+import collabrooms  # noqa: E402
+import browserbridge  # noqa: E402
 
 # Content types for the handful of things we serve out of static/.
 _CONTENT_TYPES = {
@@ -587,7 +589,8 @@ def _agent_roster_fetch():
     for c, res in zip(conns, results):
         found, err = res if res else ([], "did not answer in time")
         info.append({"id": c["id"], "name": c["name"], "kind": c["kind"],
-                     "hosts": _conn_hosts(c), "count": len(found), "error": err})
+                     "hosts": _conn_hosts(c), "count": len(found), "error": err,
+                     "collab": bool(c.get("collab"))})
         for a in found:
             key = "%s/%s/%s" % (c["id"], a.get("group", ""), a["id"])
             agents.append({"key": key, "conn": c["id"], "connName": c["name"],
@@ -615,11 +618,62 @@ def _public_roster(data):
             "agents": [{k: v for k, v in a.items() if k != "_agent"} for a in data["agents"]]}
 
 
-def agent_open(key, host):
+def _is_agent_sess(a, name):
+    """True when the session called `name` is one of agent `a`'s: its own
+    session name, or that name numbered ("<name> 2") - unless another agent
+    of the roster is called exactly that."""
+    if not collabrooms.agent_session_no(name, a["session"]):
+        return False
+    if name == a["session"]:
+        return True
+    return name not in _other_agent_sessions(a)
+
+
+def _other_agent_sessions(a):
+    """The session names of the roster's other agents (the cached roster)."""
+    with _roster_lock:
+        agents = (_roster_cache["data"] or {}).get("agents") or []
+    return {x["session"] for x in agents if x.get("key") != a.get("key")}
+
+
+def _agent_session_name(name, host, others=()):
+    """The name for one more session of an agent on `host`: its own name when
+    none runs there yet, else the name with the lowest free number after it
+    ("<name> 2", "<name> 3", ...). Each is its own session, so several tasks
+    run side by side and closing one leaves the others alone. `others` are
+    names that stay free anyway (other agents' own session names)."""
+    if host == "vps":
+        rows = _vps_snapshot().get("sessions") or []
+    else:
+        rows = terminal_manager.list_sessions().get("sessions") or []
+    taken = {str(r.get("name") or "") for r in rows} | set(others)
+    if name not in taken:
+        return name
+    n = 2
+    while "%s %d" % (name, n) in taken:
+        n += 1
+    return "%s %d" % (name, n)
+
+
+def agent_open(key, host, env=None, brief=None):
     """Start the agent `key` as its own session on `host` ("local" or "vps"):
     a plain shell that cds into the connection's folder and runs its Start
     with line. The session is named AGENT_MARK + the agent's name, which is
-    how the page keeps it on the agent's row and out of the session lists."""
+    how the page keeps it on the agent's row and out of the session lists.
+
+    `env` ({NAME: value}) is exported in front of the start (a room member
+    gets MATTDAEMON_ROOM), and MATTDAEMON_SESSION=<the new session's sid>
+    always: the session exists before the start is typed, so its id is known,
+    and an agent's room tool records it so its nudges find this session.
+    `brief`, when given, is written to a file on the
+    machine the agent runs on - the same safe path as the handover brief: an
+    O_EXCL 0600 file here, base64 typed with history off on the box - and its
+    path goes over as MATTDAEMON_BRIEF. The text itself is never typed."""
+    env = dict(env or {})
+    if brief is not None:
+        big = _brief_too_big(brief)
+        if big:
+            return big
     data = agent_roster()
     a = next((x for x in data["agents"] if x["key"] == key), None)
     if a is None:
@@ -637,6 +691,7 @@ def agent_open(key, host):
         name = _names().clean_name(a["session"])
     except _names().BadName as e:
         return {"ok": False, "error": str(e)}
+    name = _agent_session_name(name, host, _other_agent_sessions(a) - {name})
     if host == "vps":
         if not _vps_enabled():
             return {"ok": False, "error": "no VPS configured"}
@@ -651,22 +706,69 @@ def agent_open(key, host):
         res = _vps_start(name, False, None)
         if not (res.get("ok") and res.get("session")):
             return res
-        status, raw, fail = _vps_call("POST", "/api/terminal/input",
-                                      {"sid": res["session"]["realid"], "data": line + "\r"},
-                                      timeout=15)
-        if fail or not 200 <= status < 300:
+        real = res["session"]["realid"]
+        env["MATTDAEMON_SESSION"] = res["session"]["id"]
+        if brief is not None:
+            remote = "/tmp/mts-collab-brief-%s.md" % _new_nonce()
+            put = _vps_input_wait(real, _type_file_script(remote, brief), timeout=30)
+            if not (put and put.get("ok")):
+                # Half typed, the base64 chunks (or the brief) may be there: our
+                # own fresh shell, nothing started in it yet, so tidy up.
+                _vps_input_wait(real, "\x03rm -f %s %s\r" % (
+                    shlex.quote(remote + ".b64"), shlex.quote(remote)), timeout=10)
+                return {"ok": False, "error": "started the session but could not write "
+                        "the brief on the box", "session": res["session"]}
+            env["MATTDAEMON_BRIEF"] = remote
+            # The file script switched history off; the start turns it back on.
+            # And the brief deletes itself once the agent has had time to read
+            # it, whether or not it does (nohup: it outlives the shell).
+            # (The reaper ends in "&", which separates it from what follows.)
+            line = line.replace("clear; ", "clear; set -o history 2>/dev/null; %s " % (
+                _brief_reaper(remote),), 1)
+        line = agentconn.with_env(line, env)
+        if brief is not None:
+            typed = _vps_input_wait(real, line + "\r", timeout=30)
+            ok = bool(typed and typed.get("ok"))
+            why = "box did not take it"
+        else:
+            status, raw, fail = _vps_call("POST", "/api/terminal/input",
+                                          {"sid": real, "data": line + "\r"}, timeout=15)
+            ok = not fail and 200 <= status < 300
+            why = "box %s" % (fail or status)
+        if not ok:
             return {"ok": False, "error": "started the session but could not start the agent "
-                    "(box %s)" % (fail or status), "session": res["session"]}
+                    "(%s)" % why, "session": res["session"]}
         return res
     folder = os.path.expanduser(conn.get("folder") or "") or terminal_manager.START_DIR
     try:
         line = agentconn.launch_line(conn, a["_agent"], folder)
     except agentconn.ConnError as e:
         return {"ok": False, "error": str(e)}
+    bpath = None
+    if brief is not None:
+        bpath = os.path.join(BRIEF_DIR, "mts-collab-brief-%s.md" % _new_nonce())
+        try:
+            fd = os.open(bpath, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(brief)
+        except OSError as e:
+            return {"ok": False, "error": "could not write the brief: %s" % e}
+        env["MATTDAEMON_BRIEF"] = bpath
+        _collab["briefs"].append((bpath, time.time()))
+    try:
+        agentconn.with_env(line, dict(env, MATTDAEMON_SESSION="x"))   # names checked first
+    except agentconn.ConnError as e:
+        if bpath:
+            _drop_file(bpath)
+        return {"ok": False, "error": str(e)}
     res = terminal_manager.start_session(
         name, cwd=folder if os.path.isdir(folder) else None)
     if not res.get("ok"):
+        if bpath:
+            _drop_file(bpath)
         return res
+    env["MATTDAEMON_SESSION"] = res["session"]["id"]
+    line = agentconn.with_env(line, env)
     sname = terminal_manager._sname(res["session"]["id"])
     terminal_manager._tmux("send-keys", "-t", sname, line, "Enter")
     res["session"]["host"] = "local"
@@ -742,6 +844,815 @@ def test_agent_connection(item):
                        for a in found[:40]],
             "fields": sorted(sample.keys()) if sample else [],
             "example": example}
+
+
+# ── Agent collaboration: collab rooms (see collabrooms.py) ──────────────────
+# Agents of a connection with a "collab" block open rooms themselves, with
+# their own room tool. Everything a room IS belongs to the user's own
+# commands; this side watches the rooms (the status command is the only place
+# they come from), nudges idle members with the one fixed line, and turns a
+# member that has news but no session - or an ask for a partner - into a
+# notice the operator opens.
+_collab_lock = threading.Lock()
+_collab = {"store": None, "status": {}, "backoff": {}, "threads": {}, "keeper": None,
+           "auto": {}, "wanted": {}, "notices": {}, "enter": {}, "briefs": []}
+
+
+def _collab_store():
+    with _collab_lock:
+        if _collab["store"] is None:
+            path = os.path.join(os.path.dirname(setup.user_config_path()), "collab-rooms.json")
+            _collab["store"] = collabrooms.RoomStore(path)
+        return _collab["store"]
+
+
+def collab_settings():
+    """The agent collaboration and browser bridge settings, defaults filled."""
+    cfg = setup.load_config()
+    c = cfg.get("collab") if isinstance(cfg.get("collab"), dict) else {}
+    try:
+        bridge = collabrooms.normalise_bridge(cfg.get("browserBridge"))
+    except ValueError:
+        bridge = collabrooms.normalise_bridge({})
+    return {"autoOpenPartners": c.get("autoOpenPartners") is True, "browserBridge": bridge}
+
+
+def save_collab_settings(data):
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "send the settings"}
+    patch = {}
+    if "autoOpenPartners" in data:
+        patch["collab"] = {"autoOpenPartners": data.get("autoOpenPartners") is True}
+    if "browserBridge" in data:
+        try:
+            patch["browserBridge"] = collabrooms.normalise_bridge(data.get("browserBridge"))
+        except ValueError as e:
+            return {"ok": False, "error": "browser bridge: %s" % e}
+    setup.save_config(patch)
+    return dict(collab_settings(), ok=True)
+
+
+def _collab_conn(conn_id):
+    """The enabled connection `conn_id`, when it has a collab block."""
+    return next((c for c in agent_connections()
+                 if c["id"] == conn_id and c["enabled"] and c.get("collab")), None)
+
+
+def _collab_run(conn, key, values=None, timeout=collabrooms.STATUS_TIMEOUT):
+    """Run the collab block's command `key` in the connection's folder on this
+    Mac. The command line is the user's own, exactly as saved - no value is
+    ever put into it. The values go to its stdin as one JSON object
+    (agentconn.stdin_json); a command that takes none gets an empty stdin.
+    The values are never logged. Its stdout, or ConnError with the last line
+    it complained with."""
+    cmd = conn["collab"][key]
+    data = agentconn.stdin_json(key, values) if key in agentconn.STDIN_FIELDS else b""
+    cwd = os.path.expanduser(conn.get("folder") or "")
+    if not os.path.isdir(cwd):
+        cwd = terminal_manager.START_DIR if terminal_manager else None
+    try:
+        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, input=data,
+                           timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise agentconn.ConnError("the command took longer than %ss" % timeout)
+    except OSError as e:
+        raise agentconn.ConnError("the command could not run: %s" % e)
+    out = (p.stdout or b"")[:4_000_000].decode("utf-8", "replace")
+    if p.returncode != 0:
+        err = ((p.stderr or b"").decode("utf-8", "replace") or out).strip().splitlines()
+        raise agentconn.ConnError("the command failed (exit %s)%s" % (
+            p.returncode, ": " + err[-1][:200] if err else ""))
+    return out
+
+
+def _agent_client(a):
+    """What "client" means for a roster agent: its own `client` field, else
+    its group."""
+    return str(a["_agent"].get("client") or a.get("group") or "")
+
+
+def _find_roster_agent(conn_id, agent_id, client, refresh=True):
+    """The roster agent `agent_id` of connection `conn_id`: the one of the
+    room's client, else the only one with that id. Looked up again with a
+    fresh roster (when `refresh`) before it is given up on."""
+    for again in ((False, True) if refresh else (False,)):
+        mine = [a for a in agent_roster(refresh=again)["agents"]
+                if a["conn"] == conn_id and a["id"] == agent_id]
+        hit = next((a for a in mine if client and _agent_client(a) == client), None)
+        if hit is None and len(mine) == 1:
+            hit = mine[0]
+        if hit is not None:
+            return hit
+    return None
+
+
+def collab_close(room, summary):
+    """Close a room with the connection's closeCommand (the summary goes to
+    it as JSON on stdin) and forget it here."""
+    store = _collab_store()
+    stored = store.get(room)
+    if stored is None:
+        return {"ok": False, "error": "no such room here"}
+    summary = agentconn.clean_value("summary", summary)
+    if not summary:
+        return {"ok": False, "error": "write a short summary of what the conversation did"}
+    conn = _collab_conn(stored["conn"])
+    if conn is None or not conn["collab"].get("closeCommand"):
+        return {"ok": False, "error": "this connection has no closeCommand (Settings > Agents)"}
+    try:
+        _collab_run(conn, "closeCommand", {"room": room, "summary": summary})
+    except agentconn.ConnError as e:
+        return {"ok": False, "error": "could not close the conversation: %s" % e}
+    store.forget(room)
+    _collab["threads"].pop(room, None)
+    _collab["backoff"].pop(stored["conn"], None)      # look again soon
+    if not store.open_ids():
+        _sweep_briefs(everything=True)      # no room left: no partner still to start
+    return {"ok": True, "closed": True}
+
+
+def _status_room(stored, room):
+    st = _collab["status"].get(stored["conn"]) or {}
+    return (st.get("rooms") or {}).get(room)
+
+
+def _wanted_all():
+    return {sid: w for per in _collab["wanted"].values() for sid, w in per.items()}
+
+
+def collab_view():
+    """The open rooms the status commands report, with each member's unread
+    count, the notices waiting for the operator (a member with news and no
+    session, an ask for a partner), the box nudges the page is asked to
+    check, and any status error."""
+    store = _collab_store()
+    out = []
+    for rid, r in sorted(store.all().items(), key=lambda kv: kv[1].get("seen_at", 0)):
+        if r.get("state") != "open":
+            continue
+        st = _collab["status"].get(r["conn"]) or {}
+        sr = (st.get("rooms") or {}).get(rid) or {}
+        members = [dict(m, host=collabrooms.HOST_OF_WHERE.get(m["where"]))
+                   for m in sr.get("members", [])]
+        out.append({"id": rid, "conn": r["conn"], "client": r.get("client", ""),
+                    "goal": r.get("goal", ""), "card": r.get("card", ""),
+                    "opened_by": r.get("opened_by", ""), "state": "open",
+                    "members": members, "last_n": sr.get("last_n", 0),
+                    "error": st.get("error", ""), "checked_at": st.get("at")})
+    errors = {c: st["error"] for c, st in _collab["status"].items() if st.get("error")}
+    rooms = store.all()
+
+    def pending(n):
+        if n["kind"] == "ask":
+            return not store.is_handled(n["room"], n["n"])
+        woken = (rooms.get(n["room"]) or {}).get("woken") or {}
+        return woken.get(n["who"], 0) < n["n"]
+    notices = [n for per in _collab["notices"].values() for n in per if pending(n)]
+    return {"ok": True, "rooms": out, "notices": notices, "errors": errors,
+            "settings": collab_settings(),
+            "nudgeWanted": [{"sid": w["sid"], "n": w["n"]} for w in _wanted_all().values()],
+            "nudgeLine": collabrooms.NUDGE_LINE}
+
+
+def _read_room_raw(conn, room):
+    c = conn["collab"]
+    if c.get("readCommand"):
+        return _collab_run(conn, "readCommand", {"room": room})
+    path = agentconn.room_file(c, room)
+    if not path:
+        raise agentconn.ConnError("set readCommand or roomFile in the collab block")
+    if c.get("roomFileHost") == "vps":
+        status, data, fail = _vps_call("GET", "/api/terminal/file?path=" + urllib.request.quote(path))
+        if status == 404 and not fail:
+            return ""                     # not written yet: an empty thread
+        if fail or not 200 <= status < 300:
+            raise agentconn.ConnError("the room file is unreachable on the box (%s)" % (fail or status))
+        text = (data or b"").decode("utf-8", "replace")
+        # The box answers a missing file with a JSON error object, not lines.
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict) and "error" in obj and "n" not in obj:
+                return ""
+        except ValueError:
+            pass
+        return text
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8", errors="replace") as fh:
+            return fh.read(8_000_000)
+    except FileNotFoundError:
+        return ""
+    except OSError as e:
+        raise agentconn.ConnError("could not read the room file: %s" % e)
+
+
+THREAD_STALE = 30.0          # re-read at most this often while no status says why
+THREAD_BACKOFF_MAX = 120.0
+
+
+def _thread_fresh(stored, conn, room):
+    """The room's cached thread, read again only when worth it:
+
+      - the last good status run gave a last_n the cache does not have, or
+      - no status says anything (box down, status backing off, not run yet)
+        and the cache is older than THREAD_STALE.
+
+    A failed read (or one that finds nothing) is cached too, and a room whose
+    reads keep failing waits 8, 16, ... up to THREAD_BACKOFF_MAX seconds
+    before the next one, however often room panes ask. One read per room at a
+    time; a second asker gets the cache."""
+    now = time.time()
+    st = _collab["status"].get(stored["conn"]) or {}
+    sr = (st.get("rooms") or {}).get(room) if not st.get("error") else None
+    last_n = sr.get("last_n") if sr else None
+    with _collab_lock:
+        have = _collab["threads"].setdefault(room, {"msgs": None, "last_n": None, "at": 0.0,
+                                                    "fails": 0, "next_at": 0.0, "error": "",
+                                                    "busy": False})
+        good = have["msgs"] is not None
+        if good and last_n is not None and have["last_n"] == last_n:
+            want = False
+        elif good and last_n is None and now - have["at"] < THREAD_STALE:
+            want = False
+        else:
+            want = now >= have["next_at"]
+        if not want or have["busy"]:
+            return dict(have)
+        have["busy"] = True
+    try:
+        msgs = agentconn.parse_thread(_read_room_raw(conn, room))
+        err = ""
+    except agentconn.ConnError as e:
+        msgs, err = None, str(e)
+    with _collab_lock:
+        have["busy"] = False
+        have["at"] = time.time()
+        if msgs is None:
+            have["fails"] += 1
+            have["error"] = err
+            have["next_at"] = have["at"] + min(THREAD_BACKOFF_MAX, 4.0 * 2 ** have["fails"])
+        else:
+            have.update(msgs=msgs, last_n=last_n, fails=0, error="", next_at=0.0)
+        return dict(have)
+
+
+def collab_thread(room, after=0):
+    """The room's messages after number `after`. Read again only when the
+    last status run says the room has moved on (or nothing is known yet), so
+    a room pane polling it costs nothing while the room is quiet."""
+    stored = _collab_store().get(room)
+    if stored is None:
+        return {"ok": False, "error": "no such room here"}
+    conn = _collab_conn(stored["conn"])
+    if conn is None:
+        return {"ok": False, "error": "the connection is gone or has no collab block"}
+    have = _thread_fresh(stored, conn, room)
+    if have.get("msgs") is None:
+        return {"ok": False, "error": have.get("error") or "the room could not be read"}
+    try:
+        after = int(after)
+    except (TypeError, ValueError):
+        after = 0
+    handled = set(stored.get("handled", []))
+    msgs = [dict(m, handled=m["n"] in handled) if m["kind"] == "ask-partner" else m
+            for m in have["msgs"] if m["n"] > after]
+    return {"ok": True, "room": room, "messages": msgs, "error": have.get("error", "")}
+
+
+def _find_ask(stored, room, n):
+    sr = _status_room(stored, room) or {}
+    ask = next((a for a in sr.get("asks", []) if a["n"] == n), None)
+    if ask is None:      # not in the last status: the thread may have it
+        have = _collab["threads"].get(room) or {}
+        m = next((m for m in have.get("msgs") or [] if m["n"] == n and m.get("ask")), None)
+        if m:
+            ask = dict(m["ask"], n=n, **{"from": m["from"]})
+    return ask
+
+
+def collab_ask_open(room, n):
+    """Start the partner a member asked for, on the host it asked for, in the
+    room, with the ask's brief as MATTDAEMON_BRIEF. Once per ask: a second
+    click (or the poller) finds it handled."""
+    store = _collab_store()
+    stored = store.get(room)
+    if stored is None or stored.get("state") != "open":
+        return {"ok": False, "error": "that room is not open here"}
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "which ask?"}
+    ask = _find_ask(stored, room, n)
+    if ask is None:
+        return {"ok": False, "error": "that ask is not pending"}
+    if not store.claim_ask(room, n):
+        return {"ok": False, "error": "that ask was already opened", "handled": True}
+    a = _find_roster_agent(stored["conn"], ask["agent"], stored.get("client"))
+    host = collabrooms.HOST_OF_WHERE.get(ask["on"])
+    if a is None:
+        store.unclaim_ask(room, n)
+        return {"ok": False, "error": "%s is not one of this connection's agents" % ask["agent"]}
+    res = agent_open(a["key"], host, env={"MATTDAEMON_ROOM": room},
+                     brief=ask.get("brief") or None)
+    if not (res.get("ok") and res.get("session")):
+        # A session that was started but could not be set up stays the ask's
+        # one session (the operator can see it and fix it there): the ask stays
+        # handled, so no retry ever starts a second one. Only a launch that
+        # started nothing gives the ask back.
+        if res.get("session"):
+            if host == "vps":
+                _vps_snap_add([res["session"]])
+        else:
+            store.unclaim_ask(room, n)
+        return res
+    if host == "vps":
+        _vps_snap_add([res["session"]])
+    return res
+
+
+def _running_sessions(sessions=None):
+    """{sid: {"host", "tmux", "name"}} for every running session, here and on
+    the box. A Mac session's tmux name is the engine's own; a box session's
+    is not needed (tmux:web-<id> maps to vps:<id> without it)."""
+    rows = sessions if sessions is not None else _merged_sessions().get("sessions", [])
+    out = {}
+    for r in rows:
+        sid = str(r.get("id") or "")
+        if not sid:
+            continue
+        host = "vps" if sid.startswith(SID_VPS_PREFIX) else "local"
+        out[sid] = {"host": host, "name": str(r.get("name") or ""),
+                    "tmux": terminal_manager._sname(sid) if host == "local" and terminal_manager
+                    else None}
+    return out
+
+
+def _agent_running(conn_id, client, agent_id, host, running):
+    """The running sessions of a room member's agent on `host`: sessions named
+    as the agent's row names them (AGENT_MARK + its name)."""
+    a = _find_roster_agent(conn_id, agent_id, client, refresh=False)
+    if a is None:
+        return []
+    return [sid for sid, r in running.items()
+            if (host is None or r["host"] == host) and _is_agent_sess(a, r["name"])]
+
+
+def _member_resolver(conn_id, client, running):
+    def resolve(m):
+        host = collabrooms.HOST_OF_WHERE.get(m.get("where"))
+        a = _find_roster_agent(conn_id, m["agent"], client, refresh=False)
+        return collabrooms.resolve_session(
+            m, running, _agent_running(conn_id, client, m["agent"], host, running),
+            agent_name=a["session"] if a else None)
+    return resolve
+
+
+def _default_host(a):
+    """Where an agent whose machine is not known yet starts: the box when it
+    may run there and the box is online, else this Mac."""
+    if a is None:
+        return None
+    if "vps" in a["hosts"] and _vps_enabled() and _vps_snapshot()["online"]:
+        return "vps"
+    return "local" if "local" in a["hosts"] else a["hosts"][0]
+
+
+def collab_wake(room, agent, where, host=None):
+    """Start a room member that has news but no session, on its machine, in
+    the room (MATTDAEMON_ROOM). An invited member whose machine is not known
+    yet (where null) starts on `host`, the operator's pick, else on the box
+    when it can run there and the box is online, else here. Once per batch
+    of messages: a second click, or the poller, finds it handled. Refused
+    when the member has a session after all (it is nudged instead)."""
+    store = _collab_store()
+    stored = store.get(room)
+    if stored is None or stored.get("state") != "open":
+        return {"ok": False, "error": "that conversation is not open"}
+    sr = _status_room(stored, room) or {}
+    where = where if where in collabrooms.HOST_OF_WHERE else None
+    m = next((x for x in sr.get("members", [])
+              if x["agent"] == str(agent or "") and x["where"] == where), None)
+    if m is None:
+        return {"ok": False, "error": "that agent is not in the conversation"}
+    who = collabrooms.member_who(m)
+    _, how = _member_resolver(stored["conn"], stored.get("client"), _running_sessions())(m)
+    if how != "none":
+        return {"ok": False, "error": "%s is already running" % m["agent"], "running": True}
+    a = _find_roster_agent(stored["conn"], m["agent"], stored.get("client"))
+    if a is None:
+        return {"ok": False, "error": "%s is not one of this connection's agents" % m["agent"]}
+    if m["where"]:
+        host = collabrooms.HOST_OF_WHERE[m["where"]]
+    elif host not in ("local", "vps"):
+        host = _default_host(a)
+    n = sr.get("last_n") or 0
+    before = (stored.get("woken") or {}).get(who, 0)
+    if not store.claim_wake(room, who, n):
+        return {"ok": False, "error": "it was already opened", "handled": True}
+    res = agent_open(a["key"], host, env={"MATTDAEMON_ROOM": room})
+    if res.get("session") and host == "vps":
+        _vps_snap_add([res["session"]])
+    if not res.get("session"):
+        store.unclaim_wake(room, who, before)
+    return res
+
+
+AUTO_OPEN_TRIES = 3
+
+
+def _auto_open(key, fn=None, now=None):
+    """Open a notice by itself (the opt-in setting): an ask (key (room, n))
+    or a member with news and no session (key ("wake", room, who, n), `fn`
+    starts it). A launch that keeps failing waits 30, 60 s between tries and
+    is given up after AUTO_OPEN_TRIES; the notice with Open stays for the
+    operator. Neither path ever starts a second session for one notice."""
+    now = time.time() if now is None else now
+    t = _collab["auto"].setdefault(key, {"tries": 0, "next_at": 0.0})
+    if t["tries"] >= AUTO_OPEN_TRIES or now < t["next_at"]:
+        return None
+    t["tries"] += 1
+    res = fn() if fn is not None else collab_ask_open(key[0], key[1])
+    if not res.get("ok"):
+        t["next_at"] = now + 30.0 * 2 ** (t["tries"] - 1)
+    return res
+
+
+def collab_ask_dismiss(room, n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "which ask?"}
+    _collab_store().claim_ask(room, n)
+    return {"ok": True}
+
+
+def _collab_type(sid, text, enter=True):
+    """Type `text` into a session, then - after _SUBMIT_DELAY, as its own
+    keystroke, because Claude takes a burst as a paste - Enter.
+
+    Returns "sent" (line and Enter), "typed" (the line only) or "" (nothing
+    landed). On this Mac the pane is read again just before the Enter: unless
+    the input box holds exactly `text` - the operator typed into it meanwhile,
+    say - the Enter is not sent, so their draft is never submitted. A box
+    session (enter=False) gets the line only; the page that draws it checks
+    the box the same way and asks for the Enter (collab_nudge_enter)."""
+    host, real = _split_sid(sid)
+    if host == "vps":
+        r = _vps_input_wait(sid, text, timeout=15)
+        if not (r and r.get("ok")):
+            return ""
+        if not enter:
+            return "typed"
+        time.sleep(_SUBMIT_DELAY)
+        r = _vps_input_wait(sid, "\r", timeout=15)
+        return "sent" if r and r.get("ok") else "typed"
+    sname = terminal_manager._sname(real)
+    r = terminal_manager._tmux("send-keys", "-t", sname, "-l", text)
+    if r.returncode != 0:
+        return ""
+    time.sleep(_SUBMIT_DELAY)
+    now = _local_prompt_text(real)
+    if not collabrooms.is_nudge_only(now, text):
+        # The operator typed meanwhile, so no Enter. When our line is still
+        # the last thing in the box, take exactly it back out (backspaces as
+        # many as its characters) and let the batch be tried again later;
+        # when they typed after it, the box is theirs and is left alone.
+        if collabrooms.ends_with_nudge(now, text):
+            terminal_manager._tmux("send-keys", "-t", sname, *(["BSpace"] * len(text)))
+            return ""
+        return "typed"
+    ok = terminal_manager._tmux("send-keys", "-t", sname, "Enter").returncode == 0
+    return "sent" if ok else "typed"
+
+
+BRIEF_KEEP = 600        # seconds a partner's brief file lives: read at start, then gone
+
+
+def _brief_reaper(path):
+    """Shell text (ours, typed before the agent starts) that deletes `path`
+    BRIEF_KEEP seconds from now, in the background, surviving the shell."""
+    return ("nohup sh -c 'sleep %d; rm -f \"$1\"' sh %s >/dev/null 2>&1 &"
+            % (BRIEF_KEEP, shlex.quote(path)))
+
+
+def _sweep_briefs(now=None, everything=False):
+    """Delete this Mac's partner briefs once BRIEF_KEEP has passed (all of
+    them with `everything`), plus any left in BRIEF_DIR by an earlier run:
+    only our own regular files named mts-collab-brief-*.md, never a link."""
+    now = time.time() if now is None else now
+    keep = []
+    for path, at in _collab["briefs"]:
+        if everything or now - at >= BRIEF_KEEP:
+            _drop_file(path)
+        else:
+            keep.append((path, at))
+    _collab["briefs"][:] = keep
+    mine = {p for p, _ in keep}
+    try:
+        names = os.listdir(BRIEF_DIR)
+    except OSError:
+        return
+    for name in names:
+        if not (name.startswith("mts-collab-brief-") and name.endswith(".md")):
+            continue
+        path = os.path.join(BRIEF_DIR, name)
+        if path in mine:
+            continue
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        import stat as _stat
+        if _stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() \
+                and (everything or now - st.st_mtime >= BRIEF_KEEP):
+            _drop_file(path)
+
+
+def _local_prompt_text(sid):
+    """What is typed in this Mac's session `sid`'s Claude input box, or None
+    (no input box on screen, or the pane cannot be read)."""
+    tm = terminal_manager
+    sname = tm._sname(sid)
+    plain = tm._tmux("capture-pane", "-p", "-t", sname)
+    ansi = tm._tmux("capture-pane", "-p", "-e", "-t", sname)
+    if plain.returncode != 0 or ansi.returncode != 0:
+        return None
+    return collabrooms.prompt_text(plain.stdout or "", ansi.stdout or "",
+                                   tm._unpadded_lines, tm._input_box)
+
+
+def _local_prompt_empty(sid):
+    """True only when this Mac's session `sid` shows Claude's input box with
+    nothing typed in it (a dim placeholder hint counts as empty). A draft of
+    the operator's would be submitted by the nudge's Enter, so anything else -
+    text in the box, no input box on screen, a pane that cannot be read - is
+    False, and the member is nudged on a later poll."""
+    return _local_prompt_text(sid) == ""
+
+
+def collab_nudge(sid, n):
+    """The page saw box member `sid`'s input box empty: nudge it, if the
+    poller still wants that (same batch, still idle)."""
+    w = _wanted_all().get(str(sid or ""))
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "which batch?"}
+    if not w or w["n"] != n:
+        return {"ok": False, "error": "no nudge is due for that session"}
+    if _merged_states().get("states", {}).get(w["sid"]) != "idle":
+        return {"ok": False, "error": "the session is not idle any more"}
+    store = _collab_store()
+    stored = store.get(w["room"])
+    if not stored or (stored.get("nudged") or {}).get(w["who"], 0) >= n:
+        return {"ok": False, "error": "already nudged"}
+    for per in _collab["wanted"].values():
+        per.pop(w["sid"], None)
+    line = w.get("line") or collabrooms.NUDGE_LINE
+    if not _collab_type(w["sid"], line, enter=False):
+        return {"ok": False, "error": "could not type into the session"}
+    before = (stored.get("nudged") or {}).get(w["who"], 0)
+    store.mark_nudged(w["room"], w["who"], n)
+    _collab["enter"][w["sid"]] = {"n": n, "at": time.time(), "room": w["room"],
+                                  "who": w["who"], "before": before, "line": line}
+    # The page reads the box again against exactly this line before the Enter.
+    return {"ok": True, "typed": True, "line": line}
+
+
+NUDGE_ENTER_WINDOW = 20.0
+
+
+def collab_nudge_undo(sid, n):
+    """The page found the operator typed into the box member's input box
+    before our line went in, and the line is still the last thing there:
+    take exactly it back out (one backspace per character) and mark the
+    batch not nudged, so it is tried again once the box is empty."""
+    sid = str(sid or "")
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "which batch?"}
+    e = _collab["enter"].get(sid)
+    if not e or e["n"] != n:
+        return {"ok": False, "error": "no nudge to take back for that session"}
+    _collab["enter"].pop(sid, None)
+    if time.time() - e["at"] > NUDGE_ENTER_WINDOW:
+        return {"ok": False, "error": "too late to take it back"}
+    r = _vps_input_wait(sid, "\x7f" * len(e.get("line") or collabrooms.NUDGE_LINE), timeout=15)
+    if not (r and r.get("ok")):
+        return {"ok": False, "error": "could not reach the session"}
+    _collab_store().mark_nudged(e["room"], e["who"], e["before"])
+    return {"ok": True}
+
+
+def collab_nudge_enter(sid, n):
+    """The page read the box member's input box again after the nudge line
+    went in, and it holds that line and nothing else: send the Enter. Once,
+    and only within NUDGE_ENTER_WINDOW of the typing."""
+    sid = str(sid or "")
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "which batch?"}
+    e = _collab["enter"].get(sid)
+    if not e or e["n"] != n:
+        return {"ok": False, "error": "no Enter is due for that session"}
+    _collab["enter"].pop(sid, None)
+    if time.time() - e["at"] > NUDGE_ENTER_WINDOW:
+        return {"ok": False, "error": "too late for that Enter"}
+    r = _vps_input_wait(sid, "\r", timeout=15)
+    return {"ok": bool(r and r.get("ok"))}
+
+
+def _last_sender(stored, conn, room, who):
+    """Who last wrote in the room other than `who` ("" when the thread
+    cannot be read): the notice says "<From> wrote to <Agent>"."""
+    try:
+        have = _thread_fresh(stored, conn, room)
+    except Exception:
+        return ""
+    for m in reversed(have.get("msgs") or []):
+        if m.get("kind") in ("say", "ask-partner") and m.get("from") and m["from"] != who \
+                and m["from"] != "system":
+            return m["from"]
+    return ""
+
+
+def collab_poll_once(states=None, cmds=None, sessions=None):
+    """One look at every connection with a collab block: run its status
+    command (one at a time, paced by its Backoff: every STATUS_EVERY s while
+    it has an open room, STATUS_IDLE_EVERY s while it has none), take the
+    rooms it reports as the rooms there are, nudge idle members with unread
+    messages, and raise notices for members with news and no session and for
+    asks for a partner. `states`, `cmds` and `sessions` are the tests'."""
+    store = _collab_store()
+    conns = [c for c in agent_connections() if c["enabled"] and c.get("collab")]
+    ids = {c["id"] for c in conns}
+    for cid in {r.get("conn") for r in store.all().values()} - ids:
+        store.forget_conn(cid)                 # its collab block is gone
+        _collab["wanted"].pop(cid, None)
+        _collab["notices"].pop(cid, None)
+        _collab["status"].pop(cid, None)
+    auto = None
+    running = None
+    for conn in conns:
+        conn_id = conn["id"]
+        bo = _collab["backoff"].setdefault(conn_id, collabrooms.Backoff())
+        if not bo.start():
+            continue
+        ok = False
+        try:
+            found = agentconn.parse_status(_collab_run(conn, "statusCommand"))
+            ok = True
+        except agentconn.ConnError as e:
+            prev = _collab["status"].get(conn_id) or {}
+            _collab["status"][conn_id] = dict(prev, error=str(e), at=time.time())
+        finally:
+            bo.done(ok)
+        if not ok:
+            continue
+        open_ids = store.sync(conn_id, found)
+        _collab["status"][conn_id] = {"rooms": {r["id"]: r for r in found},
+                                      "error": "", "at": time.time()}
+        if not open_ids:
+            bo.next_at = time.time() + collabrooms.STATUS_IDLE_EVERY
+            _collab["wanted"][conn_id] = {}
+            _collab["notices"][conn_id] = []
+            continue
+        if running is None:
+            running = _running_sessions(sessions)
+        if states is None:
+            states = _merged_states().get("states", {})
+        if cmds is None:
+            cmds = {sid: str(r.get("cmd") or "") for sid, r in (
+                (x.get("id"), x) for x in (sessions if sessions is not None
+                                           else _merged_sessions().get("sessions", [])))}
+        if auto is None:
+            auto = collab_settings()["autoOpenPartners"]
+        wanted, notices = {}, []
+        for rid in open_ids:
+            sr = _collab["status"][conn_id]["rooms"][rid]
+            stored = store.get(rid)
+            resolve = _member_resolver(conn_id, stored.get("client"), running)
+            nudges, wakes = collabrooms.plan_room(stored, sr, resolve, states, cmds)
+            for sid, who, n in nudges:
+                # Named after the latest sender, so the agent answers them.
+                line = collabrooms.nudge_line(_last_sender(stored, conn, rid, who))
+                if sid.startswith(SID_VPS_PREFIX):
+                    # The engine cannot read a box pane; the page can, and it
+                    # keeps one (hidden when it is not on screen) for every box
+                    # member a nudge is due for. It checks the prompt is empty
+                    # and asks for the nudge.
+                    wanted[sid] = {"sid": sid, "room": rid, "who": who, "n": n, "line": line}
+                elif _local_prompt_empty(sid):
+                    # Typed at all, the batch is done: the line is never typed twice.
+                    if _collab_type(sid, line):
+                        store.mark_nudged(rid, who, n)
+            for m, who, n in wakes:
+                host = collabrooms.HOST_OF_WHERE.get(m["where"])
+                if host is None:          # invited, machine not known: the operator picks
+                    ra = _find_roster_agent(conn_id, m["agent"], stored.get("client"), refresh=False)
+                    hosts, host = (ra["hosts"], _default_host(ra)) if ra else ([], None)
+                else:
+                    hosts = [host]
+                notices.append({"kind": "wake", "key": "wake:%s:%s:%d" % (rid, who, n),
+                                "room": rid, "conn": conn_id, "goal": sr.get("goal", ""),
+                                "agent": m["agent"], "where": m["where"], "who": who,
+                                "host": host, "hosts": hosts, "n": n,
+                                "unread": m["unread"],
+                                "from": _last_sender(stored, conn, rid, who)})
+                if auto:
+                    _auto_open(("wake", rid, who, n),
+                               lambda r=rid, a=m["agent"], w=m["where"]: collab_wake(r, a, w))
+            for a in sr.get("asks", []):
+                if store.is_handled(rid, a["n"]):
+                    continue
+                notices.append({"kind": "ask", "key": "ask:%s:%d" % (rid, a["n"]),
+                                "room": rid, "conn": conn_id, "goal": sr.get("goal", ""),
+                                "agent": a["agent"], "where": a["on"],
+                                "host": collabrooms.HOST_OF_WHERE[a["on"]], "n": a["n"],
+                                "from": a["from"], "brief": a["brief"]})
+                if auto:
+                    _auto_open((rid, a["n"]))
+        _collab["wanted"][conn_id] = wanted
+        _collab["notices"][conn_id] = notices
+
+
+def _bridge_log_dir():
+    """The app's own log folder for the bridge's output: <log dir>/Mattdaemon,
+    made 0700, and refused when it is a symlink or not ours."""
+    d = os.path.join(_log_dir(), "Mattdaemon")
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(d)
+    import stat as _stat
+    if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise OSError("the log folder %s is not a folder of ours" % d)
+    if st.st_mode & 0o077:
+        os.chmod(d, 0o700)
+    return d
+
+
+def _open_bridge_log():
+    """An fd appending to browser-bridge.log, never through a symlink."""
+    path = os.path.join(_bridge_log_dir(), "browser-bridge.log")
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+
+
+def _bridge_start(cmd):
+    """Start the browser bridge's command, detached from this process."""
+    old = _collab.get("bridge_proc")
+    if old is not None:
+        old.poll()                     # reap one that died
+    fd = _open_bridge_log()
+    try:
+        _collab["bridge_proc"] = subprocess.Popen(
+            cmd, shell=True, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
+            stdout=fd, stderr=fd, start_new_session=True)
+    finally:
+        os.close(fd)
+
+
+def _bridge_keeper():
+    with _collab_lock:
+        if _collab["keeper"] is None:
+            _collab["keeper"] = collabrooms.BridgeKeeper(
+                lambda: collab_settings()["browserBridge"], start=_bridge_start)
+        return _collab["keeper"]
+
+
+def bridge_view():
+    k = _bridge_keeper()
+    s = collab_settings()["browserBridge"]
+    if s["show"] or s["keepRunning"]:
+        if k.state.get("checked_at") is None:
+            k.tick()
+    return dict(k.view(), ok=True)
+
+
+def _start_collab_poller():
+    def loop():
+        n = 0
+        while True:
+            try:
+                collab_poll_once()
+            except Exception:
+                pass          # one bad answer must not end the watching
+            if n % 30 == 0:
+                try:
+                    _sweep_briefs()
+                except Exception:
+                    pass
+            try:
+                s = collab_settings()["browserBridge"]
+                if n % 5 == 0 and (s["show"] or s["keepRunning"]):
+                    _bridge_keeper().tick()
+            except Exception:
+                pass
+            n += 1
+            time.sleep(1.0)
+    threading.Thread(target=loop, daemon=True, name="collab-poller").start()
 
 
 def _vps_start(name=None, autostart=False, agent=None):
@@ -1678,6 +2589,120 @@ def send_local_to_vps(sid, confirm=False, name=None):
             "briefed": bool(brief)}
 
 
+# ── Continue a session in another agent (Claude <-> Codex) ─────────────────
+# The same handover as send-to-vps, without the trip: same Mac, same folder,
+# same files, so there is nothing to sync and no path to map. The running agent
+# writes a brief, a fresh session opens in the same folder on the agent you
+# picked (Codex, Claude, or another account of either), and that agent starts
+# on the brief. Both agents get the same instructions (CLAUDE.md, which Codex
+# reads as its project doc), the same memory, MCP servers, skills and browser,
+# so the new one can carry straight on.
+
+def _agent_word(name):
+    return "Codex" if (name or "").startswith("codex") else "Claude"
+
+
+def _request_local_brief(sid, path, target):
+    """Ask the session's agent for a handover brief for `target`, then submit."""
+    prompt = (
+        "Write a handoff brief to %s so %s can continue this exact work in a new "
+        "session on this same Mac, in this same folder: what we are building, "
+        "what is done, what is next, the key files with their paths, the exact "
+        "commands to run or test it, and any decisions or gotchas it must know. "
+        "Do not ask me anything first - if this session has little context, say "
+        "so in the file instead of asking. Write the file, then reply DONE."
+        % (path, target))
+    res = terminal_manager.write_session(sid, prompt)
+    if not (res and res.get("ok")):
+        return res
+    time.sleep(_SUBMIT_DELAY)
+    return terminal_manager.write_session(sid, "\r")
+
+
+def continue_in_agent(sid, agent, name=None):
+    """Carry a local session's work on in a new local session on `agent`."""
+    host, _real = _split_sid(sid)
+    if host != "local":
+        return {"ok": False, "error": "continue-in works on sessions on this Mac; "
+                "bring a VPS session here first"}
+    spec = terminal_manager.agent_spec(agent)
+    if spec is None:
+        return {"ok": False, "error": "unknown agent %r - add the account under "
+                "Settings > Accounts" % agent}
+    sessions = {s["id"]: s for s in
+                terminal_manager.list_sessions().get("sessions", [])}
+    sess = sessions.get(sid)
+    if not sess:
+        return {"ok": False, "error": "no such local session"}
+    cwd = terminal_manager.session_cwd(sid)
+    if not cwd or not os.path.isdir(cwd):
+        return {"ok": False, "error": "could not work out the session's folder"}
+
+    cmd = (sess.get("cmd") or "").strip().lower()
+    running_agent = (cmd in terminal_manager._AMBIGUOUS_RUNTIME
+                     or terminal_manager._looks_like_version(cmd))
+    from_agent = sess.get("agent") or ("claude" if running_agent else "")
+    target = _agent_word(spec["name"])
+    if spec.get("label") and spec["label"] != target:
+        target = spec["label"]
+
+    brief = None
+    nonce = _new_nonce()
+    bpath = _brief_path(sid, nonce)
+    _drop_file(bpath)
+    if running_agent:
+        asked_at = time.time()
+        typed = _request_local_brief(sid, bpath, target)
+        if not (typed and typed.get("ok")):
+            return {"ok": False, "error": "could not prompt the session"}
+        brief = _await_brief(bpath, timeout=BRIEF_TIMEOUT, since=asked_at)
+        _drop_file(bpath)
+        if not brief:
+            return {"ok": False, "error":
+                    "the session did not produce a brief within %ds - it may be "
+                    "mid-task or waiting on a permission prompt" % BRIEF_TIMEOUT}
+        big = _brief_too_big(brief)
+        if big:
+            return big
+
+    try:
+        old_name = terminal_manager.clean_name(sess.get("name") or "session",
+                                               allow_none=False)
+    except terminal_manager.BadName:
+        old_name = "session"
+    label = name or ("%s (%s)" % (old_name, target))
+
+    if not brief:
+        # A plain shell has no conversation: just open the agent in its folder.
+        started = terminal_manager.start_session(label, cwd=cwd, autostart=True,
+                                                 agent=spec["name"])
+        if not (started and started.get("ok")):
+            return {"ok": False, "error": (started or {}).get("error")
+                    or "could not start the session"}
+        return {"ok": True, "session": started.get("session"), "cwd": cwd,
+                "briefed": False}
+
+    started = terminal_manager.start_session(label, cwd=cwd)
+    if not (started and started.get("ok") and started.get("session")):
+        return {"ok": False, "error": (started or {}).get("error")
+                or "could not start a local session"}
+    new = started["session"]
+    opening = (
+        "This work is handed over from another session on this same Mac (\"%s\", "
+        "running %s). You are in the same folder, %s, with the same files, "
+        "instructions, memory, MCP servers and browser it had. Pick up where it "
+        "left off.\n\nThe brief follows.\n\n---\n\n%s"
+        % (old_name, _agent_word(from_agent) if from_agent else "an agent", cwd, brief))
+    seeded = _seed_local_session(new["id"], opening, cmd=spec["cmd"])
+    if not (seeded and seeded.get("ok")):
+        return {"ok": True, "session": new, "cwd": cwd, "briefed": False,
+                "warning": "session started, but the brief did not land"}
+    terminal_manager._tmux("set-option", "-t", terminal_manager._sname(new["id"]),
+                           "@webagent", spec["name"])
+    return {"ok": True, "session": dict(new, agent=spec["name"]), "cwd": cwd,
+            "briefed": True}
+
+
 # ── Bring the box's work back to this Mac ──────────────────────────────────
 # The mirror of send-to-vps, and the same kind of thing - a process still
 # cannot move between machines - with one part that the outbound direction
@@ -2127,7 +3152,7 @@ def setup_save_folder(raw):
     return {"ok": True, "state": setup.state()}
 
 
-def setup_start_login(switch=False, account_id=None):
+def setup_start_login(switch=False, account_id=None, provider="claude"):
     """Open a real session and run `claude auth login` in it.
 
     Deliberately the same flow as signing in from Terminal.app: this server
@@ -2139,23 +3164,37 @@ def setup_start_login(switch=False, account_id=None):
     The command is typed from a thread after a short beat, because a login shell
     that is still drawing its prompt eats input written the instant it is born.
     """
+    codex = provider == "codex"
     acc = None
     if account_id and account_id != "main":
-        acc = next((a for a in setup.accounts() if a["id"] == account_id), None)
+        pool = setup.codex_accounts() if codex else setup.accounts()
+        acc = next((a for a in pool if a["id"] == account_id), None)
         if not acc:
             return {"ok": False, "error": "No such account."}
-    cmd = setup.login_command(switch=switch, config_dir=acc["dir"] if acc else None)
-    if not cmd:
-        return {"ok": False,
-                "error": "Claude Code is not installed on this Mac."}
+    if codex:
+        cmd = setup.codex_login_command(switch=switch,
+                                        codex_home=acc["dir"] if acc else None)
+        if not cmd:
+            return {"ok": False, "error": "Codex is not installed on this Mac "
+                    "(npm install -g @openai/codex)."}
+    else:
+        cmd = setup.login_command(switch=switch, config_dir=acc["dir"] if acc else None)
+        if not cmd:
+            return {"ok": False,
+                    "error": "Claude Code is not installed on this Mac."}
 
-    title = ("Sign in: %s" % acc["label"]) if acc else (
-        "Switch account" if switch else "Sign in to Claude")
+    if codex:
+        title = ("Sign in: Codex %s" % acc["label"]) if acc else (
+            "Switch Codex account" if switch else "Sign in to Codex")
+    else:
+        title = ("Sign in: %s" % acc["label"]) if acc else (
+            "Switch account" if switch else "Sign in to Claude")
     started = terminal_manager.start_session(title)
     if not started.get("ok"):
         return started
     sid = started["session"]["id"]
     setup.forget_auth_cache()   # so the next poll asks Claude Code, not the cache
+    setup.forget_codex_auth_cache()
 
     def _type_command():
         time.sleep(0.7)
@@ -3650,6 +4689,16 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if path == "/api/agents/connections":
             self._json(200, agent_connections_view())
             return
+        if path == "/api/collab/rooms":
+            self._json(200, collab_view())
+            return
+        if path == "/api/collab/thread":
+            qs = parse_qs(urlparse(self.path).query)
+            self._json(200, collab_thread(qs.get("room", [""])[0], qs.get("after", ["0"])[0]))
+            return
+        if path == "/api/collab/bridge":
+            self._json(200, bridge_view())
+            return
 
         if path == "/api/window/port":
             qs = parse_qs(urlparse(self.path).query)
@@ -3666,6 +4715,9 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._json(200, box_version())
             return
         # The status hooks in ~/.claude against the ones this app carries.
+        if path == "/api/browser/status":
+            self._json(200, browserbridge.status())
+            return
         if path == "/api/hooks/status":
             try:
                 self._json(200, hookinstall.status(HOOKS_SRC))
@@ -4118,6 +5170,31 @@ class TerminalHandler(BaseHTTPRequestHandler):
         if path == "/api/agents/test":
             self._json(200, test_agent_connection(data.get("connection")))
             return
+        if path == "/api/collab/settings":
+            self._json(200, save_collab_settings(data))
+            return
+        if path in ("/api/collab/close", "/api/collab/wake",
+                    "/api/collab/ask/open", "/api/collab/ask/dismiss", "/api/collab/nudge",
+                    "/api/collab/nudge/enter", "/api/collab/nudge/undo"):
+            if self._blocked_by_setup():
+                return
+            room = str(data.get("room") or "")
+            if path == "/api/collab/close":
+                res = collab_close(room, data.get("summary"))
+            elif path == "/api/collab/wake":
+                res = collab_wake(room, data.get("agent"), data.get("where"), data.get("host"))
+            elif path == "/api/collab/ask/open":
+                res = collab_ask_open(room, data.get("n"))
+            elif path == "/api/collab/nudge":
+                res = collab_nudge(data.get("sid"), data.get("n"))
+            elif path == "/api/collab/nudge/enter":
+                res = collab_nudge_enter(data.get("sid"), data.get("n"))
+            elif path == "/api/collab/nudge/undo":
+                res = collab_nudge_undo(data.get("sid"), data.get("n"))
+            else:
+                res = collab_ask_dismiss(room, data.get("n"))
+            self._json(200 if res.get("ok") else 400, res)
+            return
         if path == "/api/agents/open":
             if self._blocked_by_setup():
                 return
@@ -4155,27 +5232,71 @@ class TerminalHandler(BaseHTTPRequestHandler):
             self._json(200, bugreport.submit(data, _bug_session_counts()))
             return
 
+        if path == "/api/browser/start":
+            self._json(200, browserbridge.start())
+            return
+        if path == "/api/browser/stop":
+            self._json(200, browserbridge.stop())
+            return
+        if path == "/api/browser/connect":
+            self._json(200, browserbridge.connect())
+            return
+        if path == "/api/browser/autostart":
+            self._json(200, browserbridge.set_auto_start(bool(data.get("on"))))
+            return
+        if path == "/api/browser/open-chrome":
+            self._json(200, browserbridge.open_chrome_extensions())
+            return
+        if path == "/api/browser/update":
+            self._json(200, {"ok": True, "updated": browserbridge.update_extensions()})
+            return
+        if path == "/api/browser/hide-setup":
+            self._json(200, browserbridge.hide_setup(bool(data.get("on", True))))
+            return
+        if path == "/api/browser/copy-path":
+            # The folder for Load unpacked, on the clipboard (Cmd+Shift+G, paste).
+            browserbridge.install()
+            subprocess.run(["pbcopy"], input=browserbridge.extension_dir().encode(),
+                           timeout=10)
+            self._json(200, {"ok": True, "dir": browserbridge.extension_dir()})
+            return
+        if path == "/api/browser/reveal":
+            # Finder at the unpacked extension, for chrome://extensions > Load unpacked.
+            browserbridge.install()
+            # -R: Finder opens on the parent with the folder SELECTED, ready to
+            # drag onto chrome://extensions (no file dialog to get lost in).
+            subprocess.run(["open", "-R", browserbridge.extension_dir()], timeout=10)
+            self._json(200, {"ok": True, "dir": browserbridge.extension_dir()})
+            return
         if path == "/api/setup/folder":
             self._json(200, setup_save_folder(data.get("path", "")))
             return
         if path == "/api/setup/login":
             self._json(200, setup_start_login(switch=bool(data.get("switch")),
-                                              account_id=data.get("account")))
+                                              account_id=data.get("account"),
+                                              provider=data.get("provider") or "claude"))
             return
         if path == "/api/setup/account/add":
             # Create the account, then go straight to signing it in: a name with
             # no login behind it is not an account you can use yet.
-            res = setup.add_account(data.get("label", ""))
+            codex = data.get("provider") == "codex"
+            res = (setup.add_codex_account if codex else setup.add_account)(
+                data.get("label", ""))
             if res.get("ok"):
-                login = setup_start_login(account_id=res["account"]["id"])
+                login = setup_start_login(account_id=res["account"]["id"],
+                                          provider="codex" if codex else "claude")
                 res.update({"sid": login.get("sid"), "loginError": login.get("error")})
             self._json(200, res)
             return
         if path == "/api/setup/account/rename":
-            self._json(200, setup.rename_account(data.get("id", ""), data.get("label", "")))
+            fn = (setup.rename_codex_account if data.get("provider") == "codex"
+                  else setup.rename_account)
+            self._json(200, fn(data.get("id", ""), data.get("label", "")))
             return
         if path == "/api/setup/account/remove":
-            self._json(200, setup.remove_account(data.get("id", "")))
+            fn = (setup.remove_codex_account if data.get("provider") == "codex"
+                  else setup.remove_account)
+            self._json(200, fn(data.get("id", "")))
             return
         if path == "/api/setup/complete":
             self._json(200, setup_complete(data.get("sid") or None))
@@ -4379,6 +5500,13 @@ class TerminalHandler(BaseHTTPRequestHandler):
                 return
             self._json(200, send_local_to_vps(
                 sid, confirm=bool(data.get("confirm")), name=data.get("name")))
+            return
+
+        # Same Mac, another agent: waits on the running agent's brief.
+        if path == "/api/terminal/continue-in":
+            self._json(200, continue_in_agent(data.get("sid", ""),
+                                              data.get("agent", ""),
+                                              name=data.get("name")))
             return
 
         # The same in reverse, and routed here for the same reason: it drives
@@ -5664,8 +6792,10 @@ def main():
 
     _import_manager()
     _start_vps_poller()
+    _start_collab_poller()
     _start_lifeboat()
     bugreport.start_background_flush()
+    print(browserbridge.boot())
     # Said once, never acted on: updating the hooks is the user's click.
     try:
         hs = hookinstall.status(HOOKS_SRC)

@@ -24,7 +24,10 @@ leaves 127.0.0.1. It proves:
   the Focus strip and a long worktree branch fit at 900 px,
   a worktree count of 0 is refused rather than turned into 1,
   "Run first-time setup again" asks first,
-  and the page loads no fonts from the network.
+  the page loads no fonts from the network,
+  and the sidebar's section labels ("This Mac", "VPS", ...) read at WCAG AA
+    (4.5:1) on the sidebar, with a hover that still shows (a static check of
+    the page's CSS, so it runs on any platform).
 
 Run: python3 test_ui_polish.py
 """
@@ -78,15 +81,59 @@ def tmux(*args):
                           capture_output=True, text=True, timeout=10)
 
 
+def _css_var(page, name):
+    import re
+    m = re.search(r"--" + re.escape(name) + r":\s*(#[0-9a-fA-F]{6})", page)
+    return m.group(1) if m else None
+
+
+def _css_color(page, selector):
+    """The colour a rule sets, a hex or a var(--x) resolved from :root."""
+    import re
+    m = re.search(re.escape(selector) + r"\{[^}]*?(?<![-\w])color:\s*([^;}]+)", page)
+    if not m:
+        return None
+    v = m.group(1).strip()
+    vm = re.fullmatch(r"var\(--([\w-]+)\)", v)
+    return _css_var(page, vm.group(1)) if vm else v
+
+
+def _contrast(fg, bg):
+    def lum(h):
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    a, b = lum(fg), lum(bg)
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+def check_section_labels():
+    """The section labels in the sidebar are readable on its background."""
+    with open(os.path.join(HERE, "static", "index.html"), encoding="utf-8") as f:
+        page = f.read()
+    import re
+    m = re.search(r"\.sidebar\{[^}]*background:\s*var\(--([\w-]+)\)", page)
+    bg = _css_var(page, m.group(1)) if m else None
+    fg = _css_color(page, ".sess-section")
+    hov = _css_color(page, ".sess-section.fold:hover")
+    ok = bool(bg and fg and fg.startswith("#"))
+    ratio = _contrast(fg, bg) if ok else 0
+    check(ok and ratio >= 4.5,
+          "section labels (This Mac / VPS) are %s on %s: %.2f:1, WCAG AA" % (fg, bg, ratio))
+    check(bool(hov and fg and hov.lower() != fg.lower()),
+          "hovering a section label still changes its colour (%s -> %s)" % (fg, hov))
+
+
 def main():
+    check_section_labels()
     if sys.platform != "darwin":
         print("SKIP: macOS only")
-        return 0
+        return 1 if failed else 0
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("SKIP: playwright is not installed (pip3 install playwright)")
-        return 0
+        return 1 if failed else 0
     os.makedirs(SHOTS, exist_ok=True)
     work = tempfile.mkdtemp(prefix="mts-uipolish-")
     home = os.path.join(work, "home")

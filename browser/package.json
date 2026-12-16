@@ -1,0 +1,20 @@
+{
+  "name": "mattdaemon-browser-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Mattdaemon Browser Agent - our own browser-control agent - terminal + VPS, we own the rules.",
+  "bin": {
+    "ba": "./host/cli.mjs"
+  },
+  "scripts": {
+    "bridge": "node host/bridge.mjs",
+    "audit": "node host/audit-report.mjs",
+    "endpoint": "node tunnel/vps-endpoint.mjs",
+    "tunnel": "node tunnel/agent-client.mjs",
+    "test": "node test/mock-roundtrip.mjs && node test/m2-gates.mjs && node test/m3-skills.mjs && node test/m4-tunnel.mjs && node test/t0-cdp.mjs && node test/t1-perception.mjs && node test/t7-browsers.mjs && node test/t5-macros.mjs && node test/t2-login.mjs && node test/t3-forms.mjs && node test/t6-files.mjs && node test/t8-skills-v2.mjs && node test/t9-watch.mjs && node test/t10-remote.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

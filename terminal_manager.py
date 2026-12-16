@@ -1710,6 +1710,8 @@ def agent_spec(agent):
     for codex and silently gets Claude is worse off than one that gets an error.
     """
     name = (agent or "").strip().lower() or DEFAULT_AGENT
+    if name == "codex" or name.startswith("codex-"):
+        return _codex_spec(name)
     if name in AGENTS:
         return AGENTS[name]
     # An extra Claude account from Settings: the same Claude, with
@@ -1720,6 +1722,47 @@ def agent_spec(agent):
     return dict(AGENTS["claude"], name=name, label=acc["label"],
                 cmd="CLAUDE_CONFIG_DIR=%s %s" % (shlex.quote(acc["dir"]),
                                                  AGENTS["claude"]["cmd"]))
+
+
+def _codex_writable_dirs():
+    """The folders a Codex session may write besides its own cwd: the working
+    folder chosen in Settings, and that folder's Claude memory. Claude reaches
+    both from any session; handing Codex the same --add-dir list is what lets it
+    carry on a project Claude started, on the same files and the same memory."""
+    home = ""
+    try:
+        import setup
+        home = setup.configured_home()
+    except ImportError:
+        pass
+    home = home or os.environ.get("TERMINAL_HOME") or ""
+    out = []
+    if home and os.path.isdir(home):
+        out.append(home)
+        mem = os.path.join(os.path.expanduser("~/.claude/projects"),
+                           re.sub(r"[^A-Za-z0-9]", "-", home), "memory")
+        if os.path.isdir(mem):
+            out.append(mem)
+    return out
+
+
+def _codex_spec(name):
+    """codex, or codex-<id> for an extra Codex account (CODEX_HOME=its folder)."""
+    base = AGENTS["codex"]
+    env = ""
+    label = base["label"]
+    if name != "codex":
+        try:
+            import setup
+            acc = setup.codex_account_for_agent(name)
+        except ImportError:
+            acc = None          # the box has no Codex accounts
+        if acc is None:
+            return None
+        env = "CODEX_HOME=%s " % shlex.quote(acc["dir"])
+        label = "Codex (%s)" % acc["label"]
+    dirs = "".join(" --add-dir %s" % shlex.quote(d) for d in _codex_writable_dirs())
+    return dict(base, name=name, label=label, cmd="%s%s%s" % (env, base["cmd"], dirs))
 
 
 def _account_for_agent(name):
@@ -1744,8 +1787,16 @@ def agent_list():
         out.append({"name": a["agent"], "label": "Claude (%s)" % a["label"]
                     if len(accs) > 1 else "Claude", "account": a["label"],
                     "main": a["main"]})
-    out.append({"name": "codex", "label": AGENTS["codex"]["label"],
-                "account": "", "main": True})
+    try:
+        import setup
+        caccs = setup.codex_accounts()
+    except ImportError:
+        caccs = [{"agent": "codex", "label": "Codex", "main": True}]
+    for a in caccs:
+        out.append({"name": a["agent"], "label": "Codex (%s)" % a["label"]
+                    if len(caccs) > 1 else AGENTS["codex"]["label"],
+                    "account": a["label"] if len(caccs) > 1 else "",
+                    "main": a["main"]})
     return out
 # What a Claude that is up and waiting for you looks like. The input caret is the
 # signal: the footer text varies with version and settings - one session says
@@ -2208,8 +2259,16 @@ def start_session(name=None, cwd=None, worktree=None, worktree_name=None,
         start_dir = os.path.expanduser(cwd)
 
     cols, rows = 80, 24
+    # MATTDAEMON_SESSION=<sid> in the shell's environment: a room tool run in
+    # it records which session it is, so a nudge finds this one. tmux before
+    # 3.0 has no -e; there the session starts without it (the tmux:<name>
+    # mapping covers it).
     r = _tmux("new-session", "-d", "-s", _sname(sid), "-c", start_dir,
+              "-e", "MATTDAEMON_SESSION=" + sid,
               "-x", str(cols), "-y", str(rows), *login_shell())
+    if r.returncode != 0 and not _session_exists(sid):
+        r = _tmux("new-session", "-d", "-s", _sname(sid), "-c", start_dir,
+                  "-x", str(cols), "-y", str(rows), *login_shell())
     if r.returncode != 0:
         return {"ok": False, "error": (r.stderr or "tmux new-session failed").strip()}
 

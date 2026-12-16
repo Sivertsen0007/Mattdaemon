@@ -5,3 +5,5 @@ box/
 /RELEASING-PRIVATE.md
 /scripts/box-siblings
 /audit/2026-11-28-*/
+/browser/tunnel/
+/browser/test/

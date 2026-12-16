@@ -5,6 +5,12 @@ macapp/.build/
 mts-config.json
 dist/
 
+# browser agent runtime data (lives in Application Support when installed)
+browser/out/
+browser/skills/
+browser/tunnel/config.json
+browser/*.log
+
 # Private: VPS box engine copies, test agents and audit reports stay off the public repo
 box/
 .claude/
@@ -13,3 +19,5 @@ box/
 /RELEASING-PRIVATE.md
 /scripts/box-siblings
 /audit/2026-11-28-*/
+/browser/tunnel/
+/browser/test/

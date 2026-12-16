@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1c1f"/><stop offset="1" stop-color="#0e0e10"/>
+    </linearGradient>
+    <linearGradient id="head" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ececef"/><stop offset="1" stop-color="#d9d9de"/>
+    </linearGradient>
+    <filter id="glow" x="-1" y="-1" width="3" height="3"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="shadow" x="-0.3" y="-0.3" width="1.6" height="1.6"><feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.55"/></filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="180" fill="url(#bg)"/>
+  <!-- browser tab bar: marks this as the browser sibling of the Mattdaemon app -->
+  <rect x="190" y="190" width="644" height="40" rx="20" fill="#2a2a2e"/>
+  <circle cx="222" cy="210" r="9" fill="#3fca7a"/><circle cx="252" cy="210" r="9" fill="#55555c"/><circle cx="282" cy="210" r="9" fill="#55555c"/>
+  <!-- antenna -->
+  <circle cx="512" cy="300" r="30" fill="#3fca7a" filter="url(#glow)" opacity="0.8"/>
+  <rect x="505" y="300" width="14" height="80" fill="#d9d9de"/>
+  <circle cx="512" cy="300" r="30" fill="#3fca7a"/><circle cx="503" cy="291" r="9" fill="#b9f5d0"/>
+  <!-- ears + head -->
+  <rect x="280" y="530" width="40" height="100" rx="14" fill="#232327"/>
+  <rect x="704" y="530" width="40" height="100" rx="14" fill="#232327"/>
+  <rect x="308" y="378" width="408" height="378" rx="86" fill="url(#head)"/>
+  <!-- eyes -->
+  <rect x="386" y="486" width="94" height="76" rx="26" fill="#111"/><rect x="396" y="496" width="74" height="56" rx="20" fill="#3fca7a"/>
+  <rect x="544" y="486" width="94" height="76" rx="26" fill="#111"/><rect x="554" y="496" width="74" height="56" rx="20" fill="#3fca7a"/>
+  <circle cx="426" cy="511" r="9" fill="#b9f5d0"/><circle cx="584" cy="511" r="9" fill="#b9f5d0"/>
+  <!-- mouth -->
+  <g fill="#4a4a50"><rect x="464" y="650" width="10" height="46" rx="5"/><rect x="494" y="650" width="10" height="46" rx="5"/><rect x="524" y="650" width="10" height="46" rx="5"/><rect x="554" y="650" width="10" height="46" rx="5"/></g>
+  <!-- cursor: it drives the browser -->
+  <g transform="translate(640 600) rotate(-8)" filter="url(#shadow)">
+    <path d="M0 0 L0 230 L58 176 L96 262 L136 244 L98 160 L178 156 Z" fill="#3fca7a" stroke="#0e0e10" stroke-width="16" stroke-linejoin="round"/>
+  </g>
+</svg>

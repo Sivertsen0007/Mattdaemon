@@ -235,9 +235,14 @@ def main():
 
         print("\nA BUILD THAT IS NOT THE TEST VERSION, OR NOT SIGNED, IS REFUSED")
         wrong = os.path.join(fixtures, "wrong", "Mattdaemon.app")
-        make_app(wrong, "0.4.0", SIGN_ID)
+        # Any version that is not the test version: derived from VERSION, so the
+        # fixture never collides with it after a release bumps VERSION (it used
+        # to be a literal "0.4.0", which IS the test version once 0.4.0 shipped).
+        _maj, _min, _pat = (int(x) for x in TV.split("."))
+        WRONG = "%d.%d.%d" % (_maj, _min, _pat + 100)
+        make_app(wrong, WRONG, SIGN_ID)
         r = run("--go", MATTDAEMON_TEST_BUNDLE=wrong)
-        check(r.returncode != 0 and "not v" + TV in r.stderr, "a 0.4.0 build is refused (%s)" % r.stderr.strip()[-120:])
+        check(r.returncode != 0 and "not v" + TV in r.stderr, "a %s build is refused (%s)" % (WRONG, r.stderr.strip()[-120:]))
         adhoc = os.path.join(fixtures, "adhoc", "Mattdaemon.app")
         make_app(adhoc, TV, "-")
         r = run("--go", MATTDAEMON_TEST_BUNDLE=adhoc)

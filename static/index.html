@@ -283,11 +283,11 @@
   /* in-list section divider - "This Mac" / "VPS" - splits local from remote */
   .sess-section{display:flex;align-items:center;gap:7px;padding:10px 6px 3px;
     font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
-    color:#54545a;font-family:'JetBrains Mono',monospace;user-select:none}
+    color:var(--inkMute);font-family:'JetBrains Mono',monospace;user-select:none}
   .sess-section:first-child{padding-top:2px}
   /* every section folds, like a folder; shut, it shows its sessions' dots */
   .sess-section.fold{cursor:pointer}
-  .sess-section.fold:hover{color:var(--inkMute)}
+  .sess-section.fold:hover{color:var(--ink)}
   .sess-section .sec-caret{flex:none;width:8px;font-size:7px;transition:transform .12s;transform:rotate(90deg)}
   .sess-section.shut .sec-caret{transform:none}
   .sess-section .mini{display:flex;gap:3px;align-items:center}
@@ -312,6 +312,41 @@
   .sess.ag-row .ag-sub{font:400 10.5px 'Inter',sans-serif;color:var(--inkDim);overflow:hidden;
     text-overflow:ellipsis;white-space:nowrap}
   .sess.ag-row.wants .ag-sub{color:#d9a19d}
+  .sess.ag-row .ag-sub.ag-room{color:#9db7d9}
+  /* Agent collaboration: the browser bridge dot and the conversation popover */
+  .ag-bridge{display:flex;align-items:center;gap:7px;padding:3px 10px 5px;font:400 10.5px 'Inter',sans-serif;color:var(--inkDim)}
+  .ag-bridge .bdot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--stOffline,#55555b)}
+  .ag-bridge .bdot.up{background:var(--stIdle)}
+  .ag-bridge .bdot.down{background:var(--stAttention)}
+  .sess.ag-row .ag-sub.ag-talk{cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px}
+  .sess.ag-row .ag-sub.ag-talk:hover{color:#bcd0ea}
+  .conv-pop{position:fixed;z-index:60;width:360px;max-width:calc(100vw - 12px);max-height:60vh;display:none;
+    flex-direction:column;background:#161618;border:1px solid var(--border);border-radius:10px;
+    box-shadow:0 12px 32px rgba(0,0,0,.5);font:400 12px 'Inter',sans-serif;color:var(--ink)}
+  .conv-pop.open{display:flex}
+  .conv-head{display:flex;align-items:center;gap:8px;padding:9px 10px 4px}
+  .conv-title{flex:1;min-width:0;font-weight:600;font-size:12.5px;word-break:break-word}
+  .conv-x{background:none;border:0;color:var(--inkMute);cursor:pointer;font-size:12px;padding:2px 4px}
+  .conv-x:hover{color:var(--ink)}
+  .conv-goal{padding:0 10px 6px;color:var(--inkDim);font-size:11px;word-break:break-word}
+  .conv-list{flex:1;min-height:60px;overflow-y:auto;padding:8px 10px;display:flex;flex-direction:column;gap:8px;
+    border-top:1px solid var(--border)}
+  .conv-msg .who{font:500 10.5px 'JetBrains Mono',monospace;color:var(--inkMute)}
+  .conv-msg .who .t{color:var(--inkDim);margin-left:6px;font-weight:400}
+  .conv-msg .txt{white-space:pre-wrap;word-break:break-word;line-height:1.45;margin-top:2px}
+  .conv-msg.sys .txt{color:var(--inkDim);font-style:italic}
+  .conv-err{color:var(--inkDim);font-size:11px}
+  .conv-foot{display:flex;justify-content:flex-end;padding:7px 10px;border-top:1px solid var(--border)}
+  .conv-pop button.conv-close,.conv-sum button{font:500 11px 'Inter',sans-serif;padding:4px 10px;border-radius:6px;
+    cursor:pointer;border:1px solid var(--border);background:transparent;color:var(--ink)}
+  .conv-pop button.conv-close:hover,.conv-sum button:hover{background:#202023}
+  .conv-sum{display:none;flex-direction:column;gap:6px;padding:0 10px 9px}
+  .conv-pop.asking .conv-sum{display:flex}
+  .conv-pop.asking .conv-foot{display:none !important}
+  .conv-sum input{background:#0f0f10;border:1px solid var(--border);border-radius:6px;color:var(--ink);
+    font:400 12px 'Inter',sans-serif;padding:6px 8px}
+  .conv-sum .row2{display:flex;gap:6px;justify-content:flex-end}
+  .conv-sum button.conv-go{background:#1f2c3d;border-color:#3b4a5e}
   .ag-attn,.sess-section .sec-alert{flex:none;min-width:16px;height:16px;padding:0 5px;border-radius:99px;
     background:var(--red);color:#fff;font:600 10px/16px 'Inter',sans-serif;text-align:center;letter-spacing:0;
     text-transform:none;box-sizing:border-box}
@@ -451,7 +486,16 @@
   .ag-result.good{color:var(--stIdle)} .ag-result.bad{color:var(--stAttention)}
   .ag-recipe{border-color:#3a3a2a !important;background:#14140f}
   .field input:focus,.field textarea:focus{border-color:#45454b}
-  .field .hint{font-size:11px;color:var(--inkDim);margin-top:6px;line-height:1.5}
+  .br-steps{display:flex;flex-direction:column;gap:6px;margin:4px 0 10px}
+  .br-step{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);
+    border-radius:8px;font-size:12px;line-height:1.5;color:var(--ink)}
+  .br-step .br-n{flex:none;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;
+    font-size:11px;font-weight:600;background:#2a2a2e;color:var(--inkDim)}
+  .br-step.done{opacity:.6}
+  .br-step.done .br-n{background:var(--stIdle);color:#0b0b0c}
+  .br-step .br-t{flex:1;min-width:0}
+  .br-step .br-a{margin-top:6px}
+  .field .hint, .set-pane .hint{font-size:11px;color:var(--inkDim);margin-top:6px;line-height:1.5}
 
   .btn-primary{background:#f2f2f3;border:1px solid #f2f2f3;color:#0b0b0c;font-weight:600;
     font-family:'JetBrains Mono',monospace;font-size:12.5px;padding:9px 17px;border-radius:7px;cursor:pointer}
@@ -671,6 +715,18 @@
      for the times you want a session the strip is not offering. Leaving Focus
      is the other way back, and a heavier one: it rebuilds your whole wall. */
   body.focus:not(.focus-rail) .sidebar{display:none}
+  /* Outside Focus the list is yours to size: drag its edge wider or narrower,
+     past the narrow end (or ⌘\, or the ▤ button) and it folds away entirely. */
+  body.side-hidden:not(.focus) .sidebar{display:none}
+  .side-grip{flex:none;width:5px;margin-left:-3px;margin-right:-2px;cursor:col-resize;
+    position:relative;z-index:5;touch-action:none}
+  .side-grip:hover,.side-grip.drag{background:var(--border)}
+  body.focus:not(.focus-rail) .side-grip,
+  body.side-hidden:not(.focus) .side-grip{display:none}
+  body.side-dragging{cursor:col-resize;user-select:none}
+  body.side-dragging .term-wrap{pointer-events:none}
+  .side-btn.on{background:#202023;color:var(--ink);border-color:#3a3a3f}
+  body.focus .side-btn{display:none}
   .rail-btn{display:none}
   body.focus .rail-btn{display:inline-block}
   .rail-btn.on{background:#202023;color:var(--ink);border-color:#3a3a3f}
@@ -799,6 +855,8 @@
      popped-out pane, so everything that rearranges the wall belongs to the
      window that still has one. */
   body.solo .sidebar,
+  body.solo .side-grip,
+  body.solo .side-btn,
   body.solo #layouts,
   body.solo #btnPop{display:none}
   body.solo .term.grid{padding:0}
@@ -825,10 +883,12 @@
       </div>
       <button class="ver-label" id="verLabel" title="Mattdaemon version - About &amp; updates"><span id="verText">v</span><i class="ver-dot"></i><i class="hooks-dot" title="Status hooks out of date"></i><i class="hooks-warn">status dots off</i></button>
     </aside>
+    <div class="side-grip" id="sideGrip" title="Drag to resize the session list - drag it shut to hide it; double-click to hide"></div>
 
     <!-- terminal -->
     <div class="term-wrap">
       <div class="term-head">
+        <button class="attach side-btn" id="btnSide" title="Hide the session list (&#8984;&#92;)">&#9636;</button>
         <div class="layouts" id="layouts">
           <button class="lay" data-l="1" title="One session"><i></i></button>
           <button class="lay" data-l="2" title="Two side by side"><i></i><i></i></button>
@@ -859,6 +919,11 @@
   <button id="ctxRename"><span class="k">&#9998;</span> Rename</button>
   <button id="ctxSend"><span class="k">&#8593;</span> Send to VPS</button>
   <button id="ctxBring"><span class="k">&#8595;</span> Bring to Mac</button>
+  <div id="ctxContinueWrap">
+    <div class="sep"></div>
+    <div class="head">Continue in</div>
+    <div id="ctxContinue"></div>
+  </div>
   <div class="sep"></div>
   <div class="head">Move to folder</div>
   <div id="ctxFolders"></div>
@@ -1122,6 +1187,7 @@
         <button data-pane="about" class="on">About &amp; updates<i class="ver-dot"></i><i class="hooks-dot"></i></button>
         <button data-pane="accounts">Accounts</button>
         <button data-pane="agents">Agents</button>
+        <button data-pane="browser">Browser</button>
         <button data-pane="vps">VPS</button>
         <button data-pane="advanced">Advanced</button>
       </nav>
@@ -1189,6 +1255,72 @@
               </div>
             </div>
           </div>
+          <div class="sect">
+            <h4>Codex accounts</h4>
+            <div class="hint" id="setCodexMissing" style="display:none;margin:-4px 0 8px">Codex is not installed on this Mac. Install it with <b>npm install -g @openai/codex</b>, then reopen Settings.</div>
+            <div class="acc-list" id="setCodexAccounts"></div>
+            <button class="btn-ghost" id="setCodexAddBtn" style="margin-top:8px">+ Add Codex account</button>
+            <div class="foldout" id="setCodexAdd">
+              <div class="field" style="margin-top:10px">
+                <label>New Codex account</label>
+                <div class="hint" style="margin:2px 0 8px">
+                  Each account is its own ChatGPT login for Codex, signed in next to the others.
+                  All of them share your Codex set-up: instructions, MCP servers (browser included), skills and hooks.<br>
+                  1. Give it a name - usually the company it pays for.<br>
+                  2. Press Add. A session opens and starts the Codex sign-in.<br>
+                  3. Your browser opens: check you are signed into <b>that</b> ChatGPT account, then approve.<br>
+                  4. Done. It shows up in "+ New" as its own Codex.
+                </div>
+                <div class="fline">
+                  <input id="setCodexName" spellcheck="false" autocomplete="off" placeholder="e.g. ML" maxlength="20">
+                  <button class="btn-primary" id="setCodexCreate">Add and sign in</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Browser -->
+        <section class="set-pane" data-pane="browser">
+          <div class="sect">
+            <h4>Mattdaemon Browser Agent</h4>
+            <div class="hint" style="margin:-4px 0 12px">Your own Chrome, driven by Claude and Codex through one extension.
+              Every step goes through the bridge's rules, approvals and audit log; pausing is always yours.</div>
+            <div class="row" style="margin-bottom:6px">
+              <span class="rdot" id="brDot"></span>
+              <div class="rtext"><div class="rname" id="brName">Bridge</div><div class="rnote" id="brNote">Checking...</div></div>
+              <div class="ract" style="display:flex;gap:6px">
+                <button class="btn-ghost" id="brStart">Start</button>
+                <button class="btn-ghost" id="brStop">Stop</button>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:6px">
+              <span class="rdot" id="brExtDot"></span>
+              <div class="rtext"><div class="rname">Chrome extension</div><div class="rnote" id="brExtNote">-</div></div>
+              <div class="ract"><button class="btn-ghost" id="brReveal">Show folder</button></div>
+            </div>
+            <div class="br-steps" id="brSteps">
+              <div class="br-step" data-step="1"><span class="br-n">1</span><div class="br-t">
+                <b>Open Chrome's extensions page</b> and turn on <b>Developer mode</b> (top right).
+                <div class="br-a"><button class="btn-ghost" id="brOpenChrome">Open chrome://extensions</button></div></div></div>
+              <div class="br-step" data-step="2"><span class="br-n">2</span><div class="br-t">
+                <b>Drag the folder into Chrome.</b> Press the button: Finder opens with the <b>extension</b> folder selected. Drag it onto the chrome://extensions page and let go.
+                <div class="br-a" style="display:flex;gap:6px"><button class="btn-ghost" id="brShowDrag">Show the folder</button>
+                  <button class="btn-ghost" id="brCopyPath" title="For Load unpacked: Cmd+Shift+G, paste, Enter, Select">Copy path instead</button></div></div></div>
+              <div class="br-step" data-step="3"><span class="br-n">3</span><div class="br-t">
+                <b>Pin it and click the Mattdaemon icon</b> in the Chrome window the agents may use. This dot turns green by itself.</div></div>
+            </div>
+            <div class="hint" id="brOldNote" style="display:none;margin:0 0 8px"></div>
+            <div class="hint" style="margin:0 0 10px">You only do this once. When Mattdaemon updates, it updates and reloads the extension in Chrome for you.</div>
+            <label class="hint" style="display:flex;gap:8px;align-items:center;margin:0 0 4px">
+              <input type="checkbox" id="brAuto"> Start the bridge when Mattdaemon starts</label>
+          </div>
+          <div class="sect">
+            <h4>Agents with the browser</h4>
+            <div class="acc-list" id="brAgents"></div>
+            <button class="btn-ghost" id="brConnect" style="margin-top:8px">Connect all agents</button>
+            <div class="hint" style="margin-top:6px">Adds the browser's MCP server to Codex (every Codex account shares it) and to each Claude account. Restart running sessions to pick it up.</div>
+          </div>
         </section>
 
         <!-- Agents -->
@@ -1240,6 +1372,12 @@
                 <div class="field"><label>Start with</label>
                   <div class="fline"><input id="agLaunch" spellcheck="false" autocomplete="off"></div>
                   <div class="hint" id="agLaunchHint"></div></div>
+                <div class="field"><label>Agent collaboration (optional, JSON)</label>
+                  <div class="fline"><textarea id="agCollab" spellcheck="false" autocomplete="off" rows="5"
+                    style="width:100%;background:#0f0f10;border:1px solid var(--border);border-radius:6px;color:var(--ink);font:400 11.5px 'JetBrains Mono',monospace;padding:6px 8px"
+                    placeholder='{"statusCommand": "my-rooms status --json",&#10; "closeCommand": "my-rooms close --stdin-json",&#10; "roomFile": "/srv/rooms/{room}.jsonl"}'></textarea></div>
+                  <div class="hint">How Mattdaemon sees the rooms these agents open to talk to each other. Commands take no
+                    placeholders: the room and summary reach a command as one JSON object on its stdin (through ssh too). See README, "Agent collaboration".</div></div>
                 <div class="fline" style="gap:7px">
                   <button class="btn-ghost" id="agTest">Test connection</button>
                   <span style="flex:1"></span>
@@ -1249,6 +1387,20 @@
                 <div class="ag-result" id="agResult" aria-live="polite"></div>
               </div>
             </div>
+          </div>
+          <div class="sect">
+            <h4>Agent collaboration</h4>
+            <div class="field"><label class="ag-check"><input type="checkbox" id="cbAutoOpen"> Open partner sessions automatically</label>
+              <div class="hint">Off: an agent that is written to while it is not running, or asked for as a partner, shows a notice, and it starts when you click Open.</div></div>
+            <h4 style="margin-top:14px">Browser bridge</h4>
+            <div class="field"><label class="ag-check"><input type="checkbox" id="bbShow"> Show its status in the Agents panel</label></div>
+            <div class="field"><label>Address</label>
+              <div class="fline"><input id="bbUrl" spellcheck="false" autocomplete="off" placeholder="ws://127.0.0.1:8777"></div>
+              <div class="hint">Checked by connecting to its port (TCP), nothing is sent.</div></div>
+            <div class="field"><label>Start command (optional)</label>
+              <div class="fline"><input id="bbCmd" spellcheck="false" autocomplete="off" placeholder="node ~/tools/bridge/server.js"></div></div>
+            <div class="field"><label class="ag-check"><input type="checkbox" id="bbKeep"> Keep it running (start it when nothing listens, at most once every 30 s)</label></div>
+            <div class="fline" style="gap:7px"><span style="flex:1"></span><button class="btn-primary" id="cbSave">Save</button></div>
           </div>
         </section>
 
@@ -1374,6 +1526,10 @@
   //   wall; its tile says so until cleared (renderGrid, destroyPane)
   const panes = {};
   const endedNames = new Map();
+  // Box sessions a room nudge is due for (sid -> {n, at}). The engine cannot
+  // read a box pane, so the page keeps one for each - on the stream even when
+  // it is not on screen - and reads its input box (see maybeNudge).
+  const nudgeWatch = new Map();
   let sessions = [];      // last /sessions listing (each carries host: 'local'|'vps')
   let states = {};        // last /states  (sid -> working|attention|idle|looping|offline)
   let needs  = {};        // sid -> {kind, headline, source} for the waiting ones only
@@ -1409,7 +1565,8 @@
 
   if (![1, 2, 3, 4].includes(layout)) layout = 1;
   if (!Array.isArray(tiles)) tiles = [null, null, null, null];
-  tiles = [0, 1, 2, 3].map(i => (typeof tiles[i] === 'string' ? tiles[i] : null));
+  // A saved "room:<id>" tile is from the old room pane, which is gone.
+  tiles = [0, 1, 2, 3].map(i => (typeof tiles[i] === 'string' && !tiles[i].startsWith('room:') ? tiles[i] : null));
   if (!(focused >= 0 && focused < 4)) focused = 0;
 
   /// The wall belongs to the main window. A solo window saving "one pane, this
@@ -1917,9 +2074,12 @@
       flushInput();
     });
     // debounced resize (~200ms) like the reference client
+    // A pane that is not mounted is not a viewer: the hidden pane a box nudge
+    // reads is drawn large on purpose, and must never size the box's window.
     term.onResize(({ cols, rows }) => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => sendResize(sid, cols, rows), 200);
+      if (!container.isConnected) return;
+      resizeTimer = setTimeout(() => { if (container.isConnected) sendResize(sid, cols, rows); }, 200);
     });
 
     // Deliberately NOT connected here: switchTo opens the stream once the pane is
@@ -2071,6 +2231,7 @@
     const want = [];
     for (const sid of tiles.slice(0, layout)) if (sid && !want.includes(sid)) want.push(sid);
     for (const sid of warmSet) if (sid && !want.includes(sid) && !popped.has(sid)) want.push(sid);
+    for (const sid of nudgeWatch.keys()) if (!want.includes(sid) && !popped.has(sid)) want.push(sid);
     return want.filter(
       sid => panes[sid] && !panes[sid].exited && !panes[sid].closing);
   }
@@ -2183,7 +2344,7 @@
         skipStale();
         return;
       }
-      if (evt.type === 'replay') pane.term.reset();
+      if (evt.type === 'replay') { pane.term.reset(); pane.replayAt = Date.now(); }
       pane.term.write(Uint8Array.from(atob(evt.data), c => c.charCodeAt(0)));
       const t0 = typedAt[evt.sid];
       if (t0) {
@@ -4860,14 +5021,70 @@
   let agentConns = [];             // the connections, for labels
   const agentBusy = new Set();     // keys being opened right now
   let dragAgent = null;            // the roster item being dragged to a pane
+  // Names the user gives an agent's sessions ("local", "testing"): sid ->
+  // label. Only a label: the session keeps its own name, so it stays the
+  // agent's (renaming it for real would drop it out of the agent).
+  let agentLabels = loadPref('agentLabels', {});
+  if (!agentLabels || typeof agentLabels !== 'object') agentLabels = {};
+  /// The agent a session belongs to, or null.
+  function agentOfSess(s) {
+    return isAgentSess(s) ? agentRoster.find(it => agentSessNo(it, s)) || null : null;
+  }
 
   function isAgentSess(s) {
     return !!(s && typeof s.name === 'string' && s.name.startsWith(AGENT_MARK));
   }
-  /// This agent's running sessions, VPS first.
+  /// Which of the agent's sessions `s` is: 1 for its own name, N for
+  /// "<name> N" (the engine numbers a second, third, ... session on a machine
+  /// that already runs one), 0 when it is not this agent's at all.
+  function agentSessNo(it, s) {
+    if (!s || typeof s.name !== 'string') return 0;
+    if (s.name === it.session) return 1;
+    if (!s.name.startsWith(it.session + ' ')) return 0;
+    const n = s.name.slice(it.session.length + 1);
+    if (!/^[1-9][0-9]*$/.test(n)) return 0;
+    // An agent whose own name ends in a number keeps its session to itself.
+    if (agentRoster.some(x => x !== it && x.session === s.name)) return 0;
+    return Number(n);
+  }
+  /// This agent's running sessions, VPS first, then by number.
   function agentSessions(it) {
-    return sessions.filter(s => s.name === it.session)
-      .sort((a, b) => (a.host === 'vps' ? 0 : 1) - (b.host === 'vps' ? 0 : 1));
+    return sessions.filter(s => agentSessNo(it, s))
+      .sort((a, b) => ((a.host === 'vps' ? 0 : 1) - (b.host === 'vps' ? 0 : 1))
+        || agentSessNo(it, a) - agentSessNo(it, b));
+  }
+  /// The name a session of the agent goes by: numbered ("Shop API 1",
+  /// "Shop API 2") once there is more than one on its machine.
+  function agentSessLabel(it, s) {
+    if (agentLabels[s.id]) return agentLabels[s.id];
+    const base = it.session.slice(AGENT_MARK.length);
+    const same = agentSessions(it).filter(x => (x.host === 'vps') === (s.host === 'vps'));
+    return same.length > 1 ? base + ' ' + agentSessNo(it, s) : base;
+  }
+  /// One row per session under an agent that runs more than once, VPS ones
+  /// first: each is its own session, opened, shown and closed on its own.
+  function agentSessRows(it) {
+    const open = agentSessions(it);
+    if (open.length < 2) return [];
+    return open.map(s => {
+      const row = buildRow(s);
+      row.classList.add('in-wt', 'ag-sess');
+      row.querySelector('.sname').textContent = agentSessLabel(it, s);
+      const tag = row.querySelector('.stag, .sagent');
+      if (tag) { tag.className = 'stag'; tag.textContent = s.host === 'vps' ? 'vps' : 'mac'; }
+      // Double-click the name to rename it. The first click switches to the
+      // session and redraws the list, so dblclick would land on a gone node:
+      // the second click opens the fresh row's name instead (as folders do),
+      // after the next frame, where the switch hands focus to the pane.
+      row.addEventListener('click', ev => {
+        if (ev.detail !== 2 || !ev.target.closest('.sname')) return;
+        requestAnimationFrame(() => setTimeout(() => {
+          const fresh = sessListEl.querySelector('.sess.ag-sess[data-s="' + s.id + '"] .sname');
+          if (fresh && fresh.getAttribute('contenteditable') !== 'true') startRename(fresh, s);
+        }, 0));
+      });
+      return row;
+    });
   }
   /// The label above a run of agents: the group, and the connection when
   /// there is more than one with agents.
@@ -4893,12 +5110,18 @@
     for (const it of agentRoster) for (const s of agentSessions(it)) running.push(s.id);
     const waiting = agentRoster.reduce((n, it) => n + agentAttention(it), 0);
     sessListEl.appendChild(sectionHeader('Agents', {
-      key: 'agents', dots: running, count: running.length + '/' + agentRoster.length,
+      key: 'agents', dots: running,
+      count: agentRoster.filter(it => agentSessions(it).length).length + '/' + agentRoster.length,
       alert: waiting, alertLabel: waiting ? waiting + ' waiting for you' : '' }));
     if (secShut.agents) return;
+    const br = typeof bridgeRow === 'function' ? bridgeRow() : null;
+    if (br) sessListEl.appendChild(br);
     const live = agentRoster.filter(it => agentSessions(it).length);
     const rest = agentRoster.filter(it => !agentSessions(it).length);
-    for (const it of live) sessListEl.appendChild(buildAgentRow(it, true));
+    for (const it of live) {
+      sessListEl.appendChild(buildAgentRow(it, true));
+      for (const r of agentSessRows(it)) sessListEl.appendChild(r);
+    }
     if (live.length && rest.length) {
       sessListEl.appendChild(sectionHeader('Not running', {
         key: 'agentsIdle', sub: true, count: rest.length }));
@@ -4951,11 +5174,14 @@
     if (agentBusy.has(it.key)) row.classList.add('busy');
     if (open.length) row.dataset.s = (open.find(s => s.id === activeSid) || open[0]).id;
     const attn = agentAttention(it);
+    const roomLine = agentRoomLine(it);
+    const roomEls = roomLine ? roomLineEls(it) : [];
     const status = typeof it.status === 'string' ? it.status : '';
     if (attn) row.classList.add('wants');
     row.title = (it.displayName ? it.displayName + ' - ' : '') + it.name
       + (it.description ? ' - ' + it.description : '')
       + (status ? '\n' + status : '')
+      + (roomLine ? '\n' + roomLine : '')
       + '\n' + agentGroupLabel(it)
       + (open.length ? '' : '\nNot running - click to start it');
 
@@ -4975,13 +5201,17 @@
     }
     // What it is busy with, under the name - only on rows that run or want the
     // user, so the idle list stays one line per agent (the tooltip has it all).
-    if (status && (open.length || attn)) {
+    if ((status && (open.length || attn)) || roomLine) {
       const txt = document.createElement('span');
       txt.className = 'ag-txt';
-      const sub = document.createElement('span');
-      sub.className = 'ag-sub';
-      sub.textContent = status;
-      txt.append(nm, sub);
+      txt.appendChild(nm);
+      for (const rs of roomEls) txt.appendChild(rs);
+      if (status && (open.length || attn)) {
+        const sub = document.createElement('span');
+        sub.className = 'ag-sub';
+        sub.textContent = status;
+        txt.appendChild(sub);
+      }
       row.appendChild(txt);
     } else {
       row.appendChild(nm);
@@ -4996,7 +5226,13 @@
       row.appendChild(b);
     }
     // One chip per place it runs. Open on both: each chip takes you to that one.
-    for (const s of open) {
+    // Open more than once, the rows under it say where each runs instead.
+    if (open.length > 2 || (open.length === 2 && open[0].host === open[1].host)) {
+      const tag = document.createElement('span');
+      tag.className = 'stag';
+      tag.textContent = open.length + ' open';
+      row.appendChild(tag);
+    } else for (const s of open) {
       const tag = document.createElement('span');
       const where = s.host === 'vps' ? 'vps' : 'mac';
       tag.className = 'stag';
@@ -5053,7 +5289,6 @@
   function openAgentCtx(it, ev) {
     if (typeof closeCtx === 'function') closeCtx();
     const open = agentSessions(it);
-    const on = h => open.find(s => (s.host === 'vps' ? 'vps' : 'local') === h);
     agentCtx.innerHTML = '';
     const who = document.createElement('div');
     who.className = 'ag-who';
@@ -5075,9 +5310,15 @@
       agentCtx.appendChild(b);
     };
     for (const h of ['vps', 'local']) {
-      const s = on(h), where = h === 'vps' ? 'the VPS' : 'this Mac';
-      if (s) add('Go to it on ' + where, '&#8594;', () => switchTo(s.id));
-      else if (it.hosts.includes(h)) add('Open on ' + where, h === 'vps' ? '&#9729;' : '&#8984;',
+      const here = open.filter(s => (s.host === 'vps' ? 'vps' : 'local') === h);
+      const where = h === 'vps' ? 'the VPS' : 'this Mac';
+      if (here.length === 1 && !agentLabels[here[0].id]) add('Go to it on ' + where, '&#8594;', () => switchTo(here[0].id));
+      else for (const s of here) add('Go to ' + agentSessLabel(it, s) + ' on ' + where, '&#8594;',
+        () => switchTo(s.id));
+      // Already running there: one more is its own session, numbered, so
+      // several tasks run side by side.
+      if (it.hosts.includes(h)) add((here.length ? 'Open another on ' : 'Open on ') + where,
+        here.length ? '+' : (h === 'vps' ? '&#9729;' : '&#8984;'),
         () => openAgent(it, h), { disabled: h === 'vps' && !vpsInfo.online });
     }
     if (open.length) {
@@ -5085,9 +5326,11 @@
       sep.className = 'sep';
       agentCtx.appendChild(sep);
       for (const s of open) {
-        add('Close the ' + (s.host === 'vps' ? 'VPS' : 'Mac') + ' session', '&#10005;', () =>
-          askConfirm('Close "' + s.name + '" on ' + (s.host === 'vps' ? 'the VPS' : 'this Mac') + '?',
-            'This ends the agent\'s session and anything running in it.',
+        const many = (open.length > 1 && open.some(x => x !== s && x.host === s.host)) || !!agentLabels[s.id];
+        add(many ? 'Close ' + agentSessLabel(it, s) + ' on ' + (s.host === 'vps' ? 'the VPS' : 'this Mac')
+          : 'Close the ' + (s.host === 'vps' ? 'VPS' : 'Mac') + ' session', '&#10005;', () =>
+          askConfirm('Close "' + agentSessLabel(it, s) + '" on ' + (s.host === 'vps' ? 'the VPS' : 'this Mac') + '?',
+            'This ends this one session and anything running in it. The agent\'s other sessions keep running.',
             'Close session',
             () => fetch('/api/terminal/stop', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5095,6 +5338,14 @@
             }).then(() => refreshSessions()).catch(() => {})),
           { danger: true });
       }
+    }
+    const links = agentRoomLinks(it);
+    if (links.length) {
+      const sep3 = document.createElement('div');
+      sep3.className = 'sep';
+      agentCtx.appendChild(sep3);
+      const at = { getBoundingClientRect: () => ({ left: ev.clientX, right: ev.clientX, bottom: ev.clientY }) };
+      for (const l of links) add('Show the conversation: ' + l.text.slice(0, 50), '&#9776;', () => openConv(l.room, at));
     }
     agentCtx.classList.add('open');
     const w = agentCtx.offsetWidth, hgt = agentCtx.offsetHeight;
@@ -5159,6 +5410,520 @@
   setInterval(() => { if (!document.hidden) refreshRoster(); }, ROSTER_EVERY);
   window.addEventListener('focus', () => refreshRoster());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshRoster(); });
+
+  // ── Agent collaboration: the rooms agents open ──────────────────────────
+  // Agents of a connection with a "collab" block (Settings > Agents) talk to
+  // each other in rooms they open themselves; the operator never opens one.
+  // The engine learns the rooms from the connection's status command, nudges
+  // idle members that have news with one fixed line, and raises notices for a
+  // member with news and no session, and for an ask for a partner. Here: the
+  // "talking with" line on agent rows and its read-only thread popover, the
+  // notices with Open, the box half of the nudge, and the browser bridge dot.
+  // `var` on purpose: the list may be drawn before this part of the script runs.
+  var collabRooms = [];             // /api/collab/rooms: the open rooms
+  var collabSettings = null;
+  var bridgeState = null;           // /api/collab/bridge
+  var noticeShown = new Set();      // notice keys up now
+  var roomsSig = '';                // the last answer, to redraw only on change
+
+  // An invited member that has not joined yet has no machine (host null).
+  function hostWord(h) { return h === 'vps' ? 'box' : h === 'local' ? 'Mac' : 'invited'; }
+  function whereWord(w) { return w === 'box' ? 'box' : 'Mac'; }
+  function rosterOf(conn, id) { return agentRoster.find(x => x.conn === conn && x.id === id) || null; }
+  /// "alpha@box" (or "alpha") as the roster names that agent, else as given.
+  function agentLabel(conn, who) {
+    const id = String(who || '').split('@')[0];
+    const a = id ? rosterOf(conn, id) : null;
+    return a ? a.name : (id || 'A colleague');
+  }
+  function roomOf(id) { return collabRooms.find(r => r.id === id) || null; }
+
+  async function loadRooms() {
+    let j = null;
+    try { j = await (await fetch('/api/collab/rooms')).json(); } catch { return; }
+    if (!j || !j.ok) return;
+    // Redraw the list only when something it shows changed, and never before
+    // the first session listing has drawn it (a list drawn without sessions
+    // shows every folder empty).
+    const sig = JSON.stringify([(j.rooms || []).map(r => [r.id, r.goal, r.members.map(m => [m.agent, m.where])]),
+                                j.settings]);
+    const changed = sig !== roomsSig;
+    roomsSig = sig;
+    collabRooms = j.rooms || [];
+    collabSettings = j.settings || null;
+    nudgeLine = j.nudgeLine || nudgeLine;
+    syncNotices(j.notices || []);
+    syncNudges(j.nudgeWanted || []);
+    if (changed && booted) renderSessions();
+    if (convAt.room && !roomOf(convAt.room)) convGone();
+  }
+
+  // ── nudging a box member ──
+  // The engine cannot read a box pane; this page can. For every box member a
+  // nudge is due for, the page keeps a pane: the one on screen when there is
+  // one, else a hidden one that is put on the stream just for this (never
+  // mounted, so it reports no size and cannot squeeze the box's window). Only
+  // when Claude's input box is there and nothing is typed in it (a dim hint is
+  // not typing) does it ask the engine to type the line. A draft of the
+  // operator's would otherwise be submitted by the Enter.
+  const RULE_RE = /^[╭╰]?[─━]{4,}(?: .{1,80}? [─━]{2,})?[╮╯]?\s*$/;
+  const INPUT_RE = /^(?:❯|│\s*>)(?:\s|$)/;
+  // A hidden pane is drawn larger than any real window: the box paints its
+  // screen at the window's size, and a smaller terminal would wrap it.
+  const WATCH_COLS = 250, WATCH_ROWS = 80;
+  const nudgeAsked = new Map();     // sid -> n asked for
+  const nudgeBusy = new Set();      // sids with a nudge in flight (keep their pane)
+  const NUDGE_LOOK_MS = 400, NUDGE_LOOK_MAX_MS = 10000;   // the recheck before the Enter
+  var nudgeLine = '';
+  /// What is typed in the input box of the pane this page holds for `sid`
+  /// (a dim hint is not typing), or null when no input box is on screen.
+  function boxPromptText(sid) {
+    const pane = panes[sid];
+    if (!pane || pane.exited || !pane.term) return null;
+    const buf = pane.term.buffer.active;
+    const rows = [];
+    for (let r = 0; r < pane.term.rows; r++) {
+      const line = buf.getLine(buf.viewportY + r);
+      rows.push(line || null);
+    }
+    const text = rows.map(l => (l ? l.translateToString(true) : ''));
+    let j = text.length - 1;
+    while (j >= 0 && (!text[j].trim() || /^\s/.test(text[j]) || /^❯\s+[⏺◯●○]/.test(text[j]))) j--;
+    if (j < 2 || !RULE_RE.test(text[j])) return null;
+    let top = -1;
+    for (let i = j - 1; i > Math.max(-1, j - 16); i--) {
+      if (RULE_RE.test(text[i])) { top = i; break; }
+    }
+    if (top < 0 || top + 1 >= j || !INPUT_RE.test(text[top + 1])) return null;
+    // The cursor is drawn as an inverse cell. On an empty box it sits on the
+    // first letter of the dim hint, so an inverse cell is the cursor on the
+    // hint only when dim hint text is in the box and no other plain (not dim,
+    // not inverse) text is. With no dim text it is typing: a one-letter draft
+    // with the cursor on it is a draft.
+    let typed = '', plain = false, dimSeen = false;
+    for (let i = top + 1; i < j; i++) {
+      const line = rows[i];
+      if (!line) continue;
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        const ch = cell && cell.getChars();
+        if (ch && ch.trim() && cell.isDim()) dimSeen = true;
+        if (ch && ch.trim() && !cell.isDim() && !cell.isInverse()
+            && !/^[❯>│]$/.test(ch)) plain = true;
+      }
+    }
+    if (!dimSeen) plain = true;
+    for (let i = top + 1; i < j; i++) {
+      const line = rows[i];
+      if (!line) continue;
+      let t = '';
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        if (!cell) continue;
+        const ch = cell.getChars();
+        if (ch && !cell.isDim() && (plain || !cell.isInverse())) t += ch; else t += ' ';
+      }
+      t = t.trim();
+      if (t.startsWith('│')) t = t.slice(1).replace(/│\s*$/, '').trim();
+      if (i === top + 1) t = t.replace(/^[❯>]+/, '').trim();
+      typed += t;
+    }
+    return typed;
+  }
+  function boxPromptEmpty(sid) { return boxPromptText(sid) === ''; }
+  const squash = t => (t || '').replace(/\s+/g, '');
+
+  /// Is the pane for `sid` live on the stream, its screen replayed?
+  function paneReady(sid) {
+    const p = panes[sid];
+    return !!(p && !p.exited && p.connected && p.replayAt && Date.now() - p.replayAt > 700
+              && streamSids().includes(sid));
+  }
+  function shownSomewhere(sid) {
+    return tiles.slice(0, layout).includes(sid) || warmSet.includes(sid) || popped.has(sid)
+      || sid === activeSid;
+  }
+
+  /// The engine's list of box nudges due: watch each one's pane, nudge the
+  /// ones whose pane is ready, and let go of the hidden panes no longer needed.
+  function syncNudges(list) {
+    // A popped-out session is read by its own window; that window reads no other.
+    const want = new Map();
+    for (const w of list) {
+      if (soloSid ? w.sid !== soloSid : popped.has(w.sid)) continue;
+      want.set(w.sid, w.n);
+    }
+    let restream = false;
+    for (const [sid, w] of [...nudgeWatch]) {
+      if (want.get(sid) === w.n || nudgeBusy.has(sid)) continue;
+      nudgeWatch.delete(sid);
+      if (w.hidden && panes[sid] && !shownSomewhere(sid)) destroyPane(sid);
+      restream = true;
+    }
+    for (const [sid, n] of want) {
+      const had = nudgeWatch.get(sid);
+      if (had && had.n === n) { tryNudge(sid, n); continue; }
+      if (!sessions.some(s => s.id === sid)) continue;     // not listed (yet): next time
+      const fresh = !panes[sid];
+      const pane = ensurePane(sid);
+      const hidden = !pane.container.isConnected;
+      if (hidden) {
+        try { pane.term.resize(Math.max(pane.term.cols, WATCH_COLS), Math.max(pane.term.rows, WATCH_ROWS)); } catch {}
+      }
+      // Only a pane made for this is taken away again once it is not needed.
+      nudgeWatch.set(sid, { n, hidden: had ? had.hidden : (fresh && hidden) });
+      if (!stream.sids.includes(sid)) restream = true;
+      tryNudge(sid, n);
+    }
+    if (restream) syncStream();
+  }
+
+  /// Nudge once the pane has its screen; until then look again shortly.
+  function tryNudge(sid, n, tries) {
+    const w = nudgeWatch.get(sid);
+    if (!w || w.n !== n) return;
+    if (paneReady(sid)) { maybeNudge(sid, n); return; }
+    if ((tries || 0) < 30) setTimeout(() => tryNudge(sid, n, (tries || 0) + 1), 500);
+  }
+
+  async function maybeNudge(sid, n) {
+    if (nudgeAsked.get(sid) === n || nudgeBusy.has(sid) || !boxPromptEmpty(sid)) return;
+    nudgeAsked.set(sid, n);
+    nudgeBusy.add(sid);
+    try {
+      let r = null;
+      try {
+        r = await (await fetch('/api/collab/nudge', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sid, n }) })).json();
+      } catch {}
+      if (!r || !r.ok) { nudgeAsked.delete(sid); return; }
+      // The line is in. Read the box again before the Enter: only when it holds
+      // that line and nothing else (the operator did not type meanwhile) is the
+      // Enter asked for, so a draft of theirs is never submitted. The line names
+      // the sender, so it is compared with exactly the one the engine typed.
+      // The box is a round trip or two away: until its screen shows the whole
+      // line (nothing readable yet, or only the start of the line), keep
+      // looking, every NUDGE_LOOK_MS for up to NUDGE_LOOK_MAX_MS (well inside
+      // the engine's 20 s Enter window). The pane stays on the stream all the
+      // while (nudgeBusy keeps it).
+      const line = r.line || nudgeLine;
+      if (!line) return;
+      const want = squash(line);
+      const post = path => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sid, n }) }).catch(() => {});
+      const until = Date.now() + NUDGE_LOOK_MAX_MS;
+      let now = null;
+      while (true) {
+        await new Promise(res => setTimeout(res, NUDGE_LOOK_MS));
+        now = boxPromptText(sid);
+        const got = now === null ? null : squash(now);
+        if (got === want) { await post('/api/collab/nudge/enter'); return; }
+        const arriving = got === null || (got.length < want.length && want.startsWith(got));
+        if (!arriving) {
+          // Other text in the box: the operator typed meanwhile, so no Enter. If
+          // our line is still the last thing in it, ask for exactly it to be taken
+          // back out (the batch is retried later); if they typed after it, leave
+          // their box alone.
+          if (got.endsWith(want)) { await post('/api/collab/nudge/undo'); nudgeAsked.delete(sid); }
+          return;
+        }
+        if (Date.now() >= until) break;
+      }
+      // Never saw the whole line: take it back only if the box holds exactly it
+      // after all, else leave the box alone (never an Enter on a guess).
+      now = boxPromptText(sid);
+      if (now !== null && squash(now) === want) { await post('/api/collab/nudge/undo'); nudgeAsked.delete(sid); }
+    } finally {
+      nudgeBusy.delete(sid);
+    }
+  }
+
+  // ── "talking with" on agent rows ──
+  /// The open rooms an agent row is in, each with the line it shows.
+  function agentRoomLinks(it) {
+    const out = [];
+    for (const r of collabRooms) {
+      if (r.conn !== it.conn || !r.members.some(m => m.agent === it.id)) continue;
+      const others = [...new Set(r.members.filter(m => m.agent !== it.id)
+        .map(m => agentLabel(r.conn, m.agent) + ' (' + hostWord(m.host) + ')'))];
+      out.push({ room: r.id, text: others.length ? 'talking with ' + others.join(', ') : 'in a conversation' });
+    }
+    return out;
+  }
+  function agentRoomLine(it) { return agentRoomLinks(it).map(l => l.text).join(' · '); }
+  function roomLineEls(it) {
+    return agentRoomLinks(it).map(l => {
+      const rs = document.createElement('span');
+      rs.className = 'ag-sub ag-room ag-talk';
+      rs.textContent = l.text;
+      rs.title = 'Show the conversation';
+      rs.tabIndex = 0;
+      rs.setAttribute('role', 'button');
+      const go = ev => { ev.stopPropagation(); ev.preventDefault(); openConv(l.room, rs); };
+      rs.addEventListener('click', go);
+      rs.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+      return rs;
+    });
+  }
+
+  // ── the conversation popover (read-only) ──
+  const convPop = document.createElement('div');
+  convPop.className = 'conv-pop';
+  convPop.id = 'convPop';
+  convPop.setAttribute('role', 'dialog');
+  convPop.setAttribute('aria-label', 'Conversation');
+  convPop.innerHTML = '<div class="conv-head"><div class="conv-title"></div>'
+    + '<button class="conv-x" title="Close" aria-label="Close">&#10005;</button></div>'
+    + '<div class="conv-goal"></div><div class="conv-list" aria-live="polite"></div>'
+    + '<div class="conv-foot"><button class="conv-close">Close conversation</button></div>'
+    + '<div class="conv-sum"><input type="text" maxlength="4000" spellcheck="false"'
+    + ' placeholder="One line: what did the conversation do?">'
+    + '<div class="row2"><button class="conv-cancel">Cancel</button><button class="conv-go">Close it</button></div></div>';
+  document.body.appendChild(convPop);
+  const convEl = sel => convPop.querySelector(sel);
+  const convAt = { room: null, lastN: 0, loading: false, timer: null };
+  convPop.addEventListener('click', ev => ev.stopPropagation());
+  window.addEventListener('click', () => { if (convAt.room) closeConv(); });
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && convAt.room) { ev.stopPropagation(); closeConv(); }
+  }, true);
+  convEl('.conv-x').addEventListener('click', () => closeConv());
+  convEl('.conv-close').addEventListener('click', () => {
+    convPop.classList.add('asking');
+    convEl('.conv-sum input').focus();
+  });
+  convEl('.conv-cancel').addEventListener('click', () => convPop.classList.remove('asking'));
+  convEl('.conv-sum input').addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); convEl('.conv-go').click(); }
+  });
+  convEl('.conv-go').addEventListener('click', async () => {
+    const room = convAt.room;
+    const summary = convEl('.conv-sum input').value.trim();
+    if (!room) return;
+    if (!summary) { toast('Write a one-line summary first'); return; }
+    const go = convEl('.conv-go');
+    go.disabled = true;
+    let j = null;
+    try {
+      j = await (await fetch('/api/collab/close', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ room, summary }) })).json();
+    } catch {}
+    go.disabled = false;
+    if (!j || !j.ok) { toast('Could not close the conversation' + (j && j.error ? ': ' + j.error : '')); return; }
+    toast('Conversation closed');
+    closeConv();
+    collabRooms = collabRooms.filter(r => r.id !== room);
+    renderSessions();
+    loadRooms();
+  });
+
+  function convTitle(r) {
+    const names = [...new Set(r.members.map(m => agentLabel(r.conn, m.agent) + ' (' + hostWord(m.host) + ')'))];
+    return names.length ? names.join(' and ') : 'Conversation ' + r.id;
+  }
+  function openConv(room, anchor) {
+    const r = roomOf(room);
+    if (!r) return;
+    if (typeof closeAgentCtx === 'function') closeAgentCtx();
+    convAt.room = room;
+    convAt.lastN = 0;
+    convPop.classList.remove('asking');
+    convEl('.conv-sum input').value = '';
+    convEl('.conv-title').textContent = convTitle(r);
+    convEl('.conv-goal').textContent = r.goal || '';
+    convEl('.conv-goal').style.display = r.goal ? '' : 'none';
+    convEl('.conv-list').innerHTML = '';
+    convPop.classList.add('open');
+    const b = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect()
+      : { left: 40, bottom: 80, right: 40 };
+    const w = convPop.offsetWidth, h = convPop.offsetHeight;
+    convPop.style.left = Math.max(6, Math.min(b.right + 8, innerWidth - w - 6)) + 'px';
+    convPop.style.top = Math.max(6, Math.min(b.bottom - 20, innerHeight - h - 6)) + 'px';
+    clearInterval(convAt.timer);
+    convAt.timer = setInterval(() => { if (!document.hidden) loadConv(); }, 4000);
+    loadConv();
+  }
+  function closeConv() {
+    convPop.classList.remove('open', 'asking');
+    convAt.room = null;
+    clearInterval(convAt.timer);
+    convAt.timer = null;
+  }
+  function convGone() {
+    const l = convEl('.conv-list');
+    const e = document.createElement('div');
+    e.className = 'conv-err';
+    e.textContent = 'This conversation has been closed.';
+    l.appendChild(e);
+    convEl('.conv-foot').style.display = 'none';
+    clearInterval(convAt.timer);
+    convAt.timer = null;
+    convAt.room = convAt.room ? '' : null;
+    setTimeout(() => { if (convAt.room === '') closeConv(); }, 4000);
+  }
+  function fmtTime(at) {
+    if (!at) return '';
+    const d = new Date(at * 1000);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  async function loadConv() {
+    const room = convAt.room;
+    if (!room || convAt.loading) return;
+    convEl('.conv-foot').style.display = '';
+    convAt.loading = true;
+    let j = null;
+    try { j = await (await fetch('/api/collab/thread?room=' + encodeURIComponent(room) + '&after=' + convAt.lastN)).json(); } catch {}
+    convAt.loading = false;
+    if (convAt.room !== room) return;
+    const list = convEl('.conv-list');
+    if (!j || !j.ok) {
+      if (j && j.error && !list.childElementCount) {
+        const e = document.createElement('div');
+        e.className = 'conv-err';
+        e.textContent = j.error;
+        list.appendChild(e);
+      }
+      return;
+    }
+    if (!convAt.lastN && j.messages.length) list.innerHTML = '';
+    const near = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const r = roomOf(room);
+    for (const m of j.messages) {
+      convAt.lastN = Math.max(convAt.lastN, m.n);
+      const box = document.createElement('div');
+      box.className = 'conv-msg' + (m.from === 'system' || ['join', 'leave', 'invite'].includes(m.kind) ? ' sys' : '');
+      const who = document.createElement('div');
+      who.className = 'who';
+      who.textContent = m.from || '?';
+      const t = document.createElement('span');
+      t.className = 't';
+      t.textContent = fmtTime(m.at) + (m.kind !== 'say' ? ' · ' + m.kind : '');
+      who.appendChild(t);
+      const txt = document.createElement('div');
+      txt.className = 'txt';
+      txt.textContent = m.kind === 'ask-partner' && m.ask
+        ? 'asks for ' + agentLabel(r && r.conn, m.ask.agent) + ' on the ' + whereWord(m.ask.on)
+          + (m.ask.brief ? ': ' + m.ask.brief : '')
+        : (m.text || '');
+      box.append(who, txt);
+      list.appendChild(box);
+    }
+    if (!list.childElementCount) {
+      const e = document.createElement('div');
+      e.className = 'conv-err';
+      e.textContent = 'Nothing said yet.';
+      list.appendChild(e);
+    }
+    if ((near || j.messages.length === list.childElementCount) && j.messages.length) list.scrollTop = list.scrollHeight;
+  }
+
+  // ── notices: news for an agent that is not running, an ask for a partner ──
+  function syncNotices(list) {
+    const now = new Set();
+    for (const n of list) {
+      now.add(n.key);
+      if (noticeShown.has(n.key)) continue;
+      noticeShown.add(n.key);
+      const agent = agentLabel(n.conn, n.agent);
+      let title, body;
+      if (n.kind === 'ask') {
+        const brief = (n.brief || '').trim();
+        title = agentLabel(n.conn, n.from) + ' asks for ' + agent + ' on the ' + whereWord(n.where);
+        body = (n.goal ? 'Conversation: ' + n.goal + '\n' : '')
+          + (brief ? brief.slice(0, 280) + (brief.length > 280 ? '...' : '') : '');
+      } else {
+        title = (n.from ? agentLabel(n.conn, n.from) : 'A colleague') + ' wrote to ' + agent;
+        body = n.where
+          ? agent + ' is not running on the ' + whereWord(n.where) + '. Open starts it there, in the conversation.'
+          : agent + ' was invited and is not running yet. Pick where it starts, in the conversation.';
+      }
+      if (n.kind === 'wake' && !n.where && (n.hosts || []).length) {
+        // Its machine is not known yet: the operator picks (the box first when it is online).
+        const first = n.host || n.hosts[0];
+        const other = n.hosts.find(h => h !== first);
+        stickyNote(n.key, title, body, {
+          action: ['Open on the ' + hostWord(first), () => openNotice(n, first)],
+          action2: other ? ['Open on the ' + hostWord(other), () => openNotice(n, other)] : null });
+      } else {
+        stickyNote(n.key, title, body, { action: ['Open', () => openNotice(n)] });
+      }
+    }
+    for (const key of [...noticeShown]) if (!now.has(key)) { noticeShown.delete(key); dropNote(key); }
+  }
+
+  async function openNotice(n, host) {
+    let j = null;
+    const url = n.kind === 'ask' ? '/api/collab/ask/open' : '/api/collab/wake';
+    const body = n.kind === 'ask' ? { room: n.room, n: n.n }
+      : { room: n.room, agent: n.agent, where: n.where, host: host || null };
+    try {
+      j = await (await fetch(url, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    } catch {}
+    dropNote(n.key);
+    if (!j || !j.ok) {
+      toast('Could not start ' + agentLabel(n.conn, n.agent) + (j && j.error ? ': ' + j.error : ''));
+    } else {
+      await refreshSessions();
+      showBeside(j.session.id);
+    }
+    loadRooms();
+  }
+
+  /// Put a new session on the wall next to what is there: a free pane, else
+  /// one more pane, else it is only listed.
+  function showBeside(sid) {
+    if (!sid) return;
+    let free = tiles.slice(0, layout).indexOf(null);
+    if (free < 0 && layout < 4) { layout += 1; free = layout - 1; }
+    if (free >= 0) place(sid, free);
+    else toast('Started - it is in the Agents list');
+  }
+
+  // ── the browser bridge dot ──
+  async function loadBridge() {
+    if (!(collabSettings && collabSettings.browserBridge
+          && (collabSettings.browserBridge.show || collabSettings.browserBridge.keepRunning))) {
+      if (bridgeState) { bridgeState = null; if (booted) renderSessions(); }
+      return;
+    }
+    let j = null;
+    try { j = await (await fetch('/api/collab/bridge')).json(); } catch {}
+    const key = b => b ? JSON.stringify([b.up, b.error, b.keepRunning]) : '';
+    const was = key(bridgeState);
+    bridgeState = j && j.ok ? j : null;
+    if (key(bridgeState) !== was && booted) renderSessions();
+  }
+
+  function bridgeRow() {
+    if (!(collabSettings && collabSettings.browserBridge && collabSettings.browserBridge.show)) return null;
+    const row = document.createElement('div');
+    row.className = 'ag-bridge';
+    const d = document.createElement('span');
+    const up = bridgeState && bridgeState.up;
+    d.className = 'bdot' + (bridgeState && bridgeState.up != null ? (up ? ' up' : ' down') : '');
+    const t = document.createElement('span');
+    t.textContent = 'Browser bridge' + (bridgeState && bridgeState.up != null
+      ? (up ? ' - listening' : ' - not listening') : '');
+    row.title = (collabSettings.browserBridge.url || '')
+      + (collabSettings.browserBridge.keepRunning ? '\nKept running by Mattdaemon' : '')
+      + (bridgeState && bridgeState.error ? '\n' + bridgeState.error : '');
+    row.append(d, t);
+    return row;
+  }
+
+  // Rooms every 5 s while a connection can have any (the engine's own status
+  // run is every 10 s), else every 30 s; the bridge every 10 s.
+  loadRooms().then(loadBridge);
+  let roomTicks = 0;
+  setInterval(() => {
+    if (document.hidden) return;
+    roomTicks += 1;
+    const busy = collabRooms.length || agentConns.some(c => c.collab);
+    if (busy || roomTicks % 6 === 0) loadRooms();
+  }, 5000);
+  setInterval(() => { if (!document.hidden) loadBridge(); }, 10000);
+
 
   function renderSessions() {
     if (renaming) return;   // never tear down the list mid-edit (would drop focus)
@@ -5244,6 +6009,8 @@
   }
 
   function startRename(nm, s) {
+    const ag = agentOfSess(s);
+    if (ag) { startAgentLabel(nm, ag, s); return; }
     renaming = true;
     nm.setAttribute('contenteditable', 'true');
     limitEditable(nm);
@@ -5277,6 +6044,38 @@
     nm.addEventListener('blur', () => finish(true), { once: true });
   }
 
+  /// Rename one of an agent's sessions: it gets a label of its own and keeps
+  /// its session name. Emptied, it goes back to the agent's name.
+  function startAgentLabel(nm, it, s) {
+    renaming = true;
+    nm.textContent = agentSessLabel(it, s);
+    nm.setAttribute('contenteditable', 'true');
+    limitEditable(nm);
+    nm.focus();
+    const range = document.createRange();
+    range.selectNodeContents(nm);
+    const sel = window.getSelection();
+    sel.removeAllRanges(); sel.addRange(range);
+    let done = false;
+    const finish = commit => {
+      if (done) return; done = true;
+      renaming = false;
+      nm.removeAttribute('contenteditable');
+      if (commit) {
+        const v = cleanName(nm.textContent);
+        delete agentLabels[s.id];
+        if (v && v !== agentSessLabel(it, s)) agentLabels[s.id] = v;
+        savePref('agentLabels', agentLabels);
+      }
+      renderSessions();
+    };
+    nm.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+    });
+    nm.addEventListener('blur', () => finish(true), { once: true });
+  }
+
   // ── right-click context menu ─────────────────────────────────────────────
   const ctxMenu = document.getElementById('ctxMenu');
   let ctxTarget = null;   // { nm, s } of the row the menu was opened on
@@ -5290,6 +6089,7 @@
       (s.host !== 'vps' && linked) ? '' : 'none';
     document.getElementById('ctxBring').style.display =
       (s.host === 'vps' && linked) ? '' : 'none';
+    fillCtxContinue(s);
     folderMenu.classList.remove('open');
     fillCtxFolders(s);
     ctxMenu.style.left = x + 'px';
@@ -5388,7 +6188,8 @@
     // fixups would otherwise blur the edit field the instant it opens (the
     // "rename drops out" bug). Re-resolve the row in case the list re-rendered.
     setTimeout(() => {
-      const row = sessListEl.querySelector('.sess[data-s="' + t.s.id + '"]');
+      const row = sessListEl.querySelector('.sess.ag-sess[data-s="' + t.s.id + '"]')
+        || sessListEl.querySelector('.sess[data-s="' + t.s.id + '"]');
       const nm = row ? row.querySelector('.sname') : t.nm;
       if (nm) startRename(nm, t.s);
     }, 0);
@@ -5427,6 +6228,50 @@
                              : 'Started on the VPS in ' + res.vps_cwd);
       refreshSessions().then(() => { if (res.session) switchTo(res.session.id); });
     }).catch(() => toast('Send failed'));
+  }
+
+  // ── continue a local session in another agent (Claude <-> Codex) ──────────
+  // Same Mac, same folder: the running agent writes a brief and a new session
+  // opens on the agent you picked. The old session keeps running.
+  function fillCtxContinue(s) {
+    const wrap = document.getElementById('ctxContinueWrap');
+    const box = document.getElementById('ctxContinue');
+    box.innerHTML = '';
+    if (s.host === 'vps') { wrap.style.display = 'none'; return; }
+    const cur = s.agent || '';
+    for (const name of Object.keys(AGENT_LABELS)) {
+      if (name === cur) continue;
+      const b = document.createElement('button');
+      b.innerHTML = '<span class="k">&#8644;</span> ';
+      b.appendChild(document.createTextNode(AGENT_LABELS[name]));
+      b.addEventListener('click', () => {
+        const t = ctxTarget; closeCtx();
+        if (!t) return;
+        askConfirm('Continue "' + t.s.name + '" in ' + AGENT_LABELS[name] + '?',
+          'This session keeps running. It will be asked to write a handoff brief, '
+            + 'then a new ' + AGENT_LABELS[name] + ' session opens in the same folder '
+            + 'on that brief - same files, memory, MCP servers and browser. It can '
+            + 'take a minute if the session is mid-task.',
+          'Continue in ' + AGENT_LABELS[name],
+          () => continueIn(t.s, name));
+      });
+      box.appendChild(b);
+    }
+    wrap.style.display = box.children.length ? '' : 'none';
+  }
+
+  function continueIn(s, agent) {
+    toast('Asking "' + s.name + '" for a handoff brief...');
+    fetch('/api/terminal/continue-in', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sid: s.id, agent })
+    }).then(r => r.json()).then(res => {
+      if (!res || !res.ok) { toast(res && res.error ? res.error : 'Handover failed'); return; }
+      if (res.warning) toast(res.warning);
+      else toast(res.briefed ? 'Handed over to ' + (AGENT_LABELS[agent] || agent)
+                             : 'Started ' + (AGENT_LABELS[agent] || agent) + ' in ' + res.cwd);
+      refreshSessions().then(() => { if (res.session) switchTo(res.session.id); });
+    }).catch(() => toast('Handover failed'));
   }
 
   document.getElementById('ctxSend').addEventListener('click', () => {
@@ -5814,10 +6659,11 @@
     body.appendChild(document.createTextNode(text));
     const acts = document.createElement('div');
     acts.className = 'note-acts';
-    if (opts.action) {
+    for (const act of [opts.action, opts.action2]) {
+      if (!act) continue;
       const a = document.createElement('button');
-      a.textContent = opts.action[0];
-      a.addEventListener('click', () => { opts.action[1](); });
+      a.textContent = act[0];
+      a.addEventListener('click', () => { act[1](); });
       acts.appendChild(a);
     }
     const x = document.createElement('button');
@@ -5960,6 +6806,33 @@
     if (!AGENT_LABELS[newAgent]) newAgent = 'claude';
     if (typeof paintAgent === 'function') paintAgent();
   }
+
+  // ── browser agent: set-up nudge and update news, once per app start ───────
+  async function browserNotice() {
+    let st = null;
+    try { st = await (await fetch('/api/browser/status')).json(); } catch {}
+    if (!st || !st.ok || !st.shipped || st.testRun) return;
+    const openBrowserPane = () => { dropNote('browser-setup'); openSettings('browser'); };
+    if (st.oldCopy) {
+      stickyNote('browser-setup', 'Browser extension: move it to Mattdaemon',
+        'Chrome runs an old copy of the extension from another folder. Load Mattdaemon\'s copy once and it updates itself from now on.',
+        { action: ['Show me', openBrowserPane] });
+    } else if (!st.ready && !st.setupHidden && st.node) {
+      stickyNote('browser-setup', 'New: Claude and Codex can use your Chrome',
+        'Set up the Mattdaemon browser extension once (about a minute). After that it updates with the app.',
+        { action: ['Set up', openBrowserPane],
+          action2: ['Don\'t ask again', () => { postJSON('/api/browser/hide-setup', { on: true }); dropNote('browser-setup'); }] });
+    }
+    const seen = Number(localStorage.getItem('mts.browserUpdSeen') || 0);
+    const fresh = (st.updates || []).filter(u => u.at > seen);
+    if (fresh.length) {
+      const u = fresh[fresh.length - 1];
+      toast(u.ok ? 'Browser extension updated to v' + u.to + ' in ' + u.browser
+                 : 'Could not reload the browser extension in ' + u.browser + ' - reload it in chrome://extensions');
+      localStorage.setItem('mts.browserUpdSeen', String(u.at));
+    }
+  }
+  setTimeout(browserNotice, 4000);
 
   // ── the lifeboat bar ─────────────────────────────────────────────────────
   // Sessions that went down with a machine: this Mac (power cut), the box
@@ -6456,6 +7329,11 @@
       setRail(!railOpen);
       return;
     }
+    if (ev.key === '\\' && !soloSid) {
+      ev.preventDefault(); ev.stopPropagation();
+      setSideHidden(!sideHidden);
+      return;
+    }
     if (focusMode) {
       const top = queue[0] || null;
       // ⌘⏎ opens the next thing. ⌘⇧⏎ ANSWERS it without leaving where you are,
@@ -6543,6 +7421,72 @@
     if (b) b.classList.toggle('on', railOpen);
     requestAnimationFrame(() => { refitAll(); mountWarm(); });
   }
+
+  // ── the session list: drag its edge to size it, or fold it away ──────────
+  // A view preference like the order and the folders, so it lives in
+  // localStorage. Every width change moves the terminal's columns, so it ends
+  // the same way setRail does: refit what is on screen and the warm panes.
+  const SIDE_W = 236, SIDE_MIN = 200, SIDE_SHUT = 130;
+  const sidebarEl = document.querySelector('.sidebar');
+  const sideGrip = document.getElementById('sideGrip');
+  const btnSide = document.getElementById('btnSide');
+  let sideW = Number(loadPref('sideW', SIDE_W)) || SIDE_W;
+  let sideHidden = !!loadPref('sideHidden', false);
+  function sideMax() { return Math.max(SIDE_MIN, Math.round(window.innerWidth * 0.5)); }
+  function applySide() {
+    sideW = Math.max(SIDE_MIN, Math.min(sideMax(), sideW));
+    if (sidebarEl) sidebarEl.style.width = sideW + 'px';
+    document.body.classList.toggle('side-hidden', sideHidden);
+    if (btnSide) {
+      btnSide.classList.toggle('on', sideHidden);
+      btnSide.title = sideHidden ? 'Show the session list (\u2318\\)' : 'Hide the session list (\u2318\\)';
+    }
+  }
+  function sideRefit() { requestAnimationFrame(() => { refitAll(); mountWarm(); }); }
+  function setSideHidden(on) {
+    sideHidden = !!on;
+    savePref('sideHidden', sideHidden);
+    applySide();
+    sideRefit();
+  }
+  applySide();
+  if (btnSide) btnSide.addEventListener('click', () => setSideHidden(!sideHidden));
+  if (sideGrip && sidebarEl) {
+    let drag = null;
+    sideGrip.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      drag = { x: ev.clientX, w: sidebarEl.getBoundingClientRect().width };
+      sideGrip.setPointerCapture(ev.pointerId);
+      sideGrip.classList.add('drag');
+      document.body.classList.add('side-dragging');
+    });
+    sideGrip.addEventListener('pointermove', ev => {
+      if (!drag) return;
+      const want = drag.w + ev.clientX - drag.x;
+      // Past the narrow end the list folds away - let go there and it is hidden.
+      drag.shut = want < SIDE_SHUT;
+      sidebarEl.style.opacity = drag.shut ? '.35' : '';
+      sideW = want;
+      applySide();
+    });
+    const end = () => {
+      if (!drag) return;
+      const shut = drag.shut;
+      drag = null;
+      sideGrip.classList.remove('drag');
+      document.body.classList.remove('side-dragging');
+      sidebarEl.style.opacity = '';
+      if (shut) { sideW = Number(loadPref('sideW', SIDE_W)) || SIDE_W; applySide(); setSideHidden(true); toast('Session list hidden - \u2318\\ or \u25a4 brings it back'); return; }
+      savePref('sideW', sideW);
+      sideRefit();
+    };
+    sideGrip.addEventListener('pointerup', end);
+    sideGrip.addEventListener('pointercancel', end);
+    sideGrip.addEventListener('dblclick', () => setSideHidden(true));
+  }
+  window.addEventListener('resize', applySide);
+  window.__mtsSide = () => ({ width: sideW, hidden: sideHidden });
 
   if (btnFocus) {
     const btnRail = document.getElementById('btnRail');
@@ -7693,7 +8637,97 @@
     for (const p of document.querySelectorAll('#settingsSheet .set-pane'))
       p.classList.toggle('on', p.dataset.pane === name);
     if (name === 'agents') loadAgentConnsUI();
+    if (name === 'browser') loadBrowserUI();
   }
+
+  // ── Settings > Browser: the Mattdaemon Browser Agent ──────────────────────
+  const brDone = {};
+  let brPoll = null, brWasWaiting = false;
+  async function loadBrowserUI() {
+    const dot = document.getElementById('brDot');
+    const note = document.getElementById('brNote');
+    let st = null;
+    try { st = await (await fetch('/api/browser/status')).json(); } catch {}
+    if (!st || !st.ok) { dot.className = 'rdot bad'; note.textContent = 'Could not read the browser agent.'; return; }
+    document.getElementById('brName').textContent = 'Bridge';
+    dot.className = 'rdot ' + (st.running ? 'good' : 'bad');
+    note.textContent = !st.node ? 'Node.js is not installed - brew install node'
+      : st.running ? ('Running on port ' + st.port + (st.managed ? '' : ' - started outside Mattdaemon'))
+      : 'Not running';
+    document.getElementById('brStart').disabled = st.running || !st.node;
+    document.getElementById('brStop').disabled = !st.managed;
+    document.getElementById('brAuto').checked = !!st.autoStart;
+    const all = st.browsers || [];
+    const here = all.filter(b => b.fromHere);
+    const old = all.filter(b => !b.fromHere);
+    document.getElementById('brExtDot').className = 'rdot ' + (here.length ? 'good' : 'bad');
+    document.getElementById('brExtNote').textContent = !st.running ? 'Start the bridge first'
+      : here.length ? 'Connected in ' + here.map(b => (b.label || b.brand || b.id)
+            + (b.version ? ' (v' + b.version + (b.current ? '' : ', updating') + ')' : '')).join(', ')
+      : old.length ? 'Connected, but from an old copy - set it up from Mattdaemon\'s folder below'
+      : 'Not set up yet - follow the three steps below';
+    const oldNote = document.getElementById('brOldNote');
+    oldNote.style.display = old.length ? '' : 'none';
+    oldNote.textContent = old.length ? 'Chrome runs the extension from another folder (' + old.map(b => b.brand || 'Chrome').join(', ')
+      + '). Remove that one in chrome://extensions, then load Mattdaemon\'s copy with steps 1-3, so it is updated with the app.' : '';
+    const steps = document.getElementById('brSteps');
+    steps.style.display = here.length ? 'none' : '';
+    for (const sEl of steps.querySelectorAll('.br-step')) sEl.classList.toggle('done', !!brDone[sEl.dataset.step]);
+    clearTimeout(brPoll);
+    if (!here.length && settingsSheet.classList.contains('open')
+        && document.querySelector('.set-pane.on[data-pane="browser"]'))
+      brPoll = setTimeout(loadBrowserUI, 3000);   // step 3 turns green by itself
+    if (here.length && brWasWaiting) { brWasWaiting = false; setMsg(settingsMsg, 'The browser is connected', 'good'); }
+    if (!here.length) brWasWaiting = true;
+    const list = document.getElementById('brAgents');
+    list.innerHTML = '';
+    for (const a of st.agents || []) {
+      const row = el('div', 'row');
+      row.style.marginBottom = '6px';
+      row.appendChild(el('span', 'rdot ' + (a.connected ? 'good' : 'bad')));
+      const t = el('div', 'rtext');
+      const nm = el('div', 'rname'); nm.textContent = a.label;
+      const nt = el('div', 'rnote');
+      nt.textContent = !a.installed ? 'Not installed on this Mac'
+        : a.connected ? 'Has the browser' : a.stale ? 'Points at an old copy - press Connect' : 'Not connected yet';
+      t.append(nm, nt);
+      row.appendChild(t);
+      list.appendChild(row);
+    }
+  }
+  const brPost = async (path, body, okMsg) => {
+    const res = await postJSON(path, body || {});
+    if (!res.ok) setMsg(settingsMsg, res.error || (res.errors || []).join('; ') || 'Failed', 'bad');
+    else if (okMsg) setMsg(settingsMsg, okMsg(res), 'good');
+    loadBrowserUI();
+    return res;
+  };
+  document.getElementById('brStart').addEventListener('click',
+    () => brPost('/api/browser/start', {}, r => r.started ? 'Bridge started' : (r.note || 'Running')));
+  document.getElementById('brStop').addEventListener('click',
+    () => brPost('/api/browser/stop', {}, () => 'Bridge stopped'));
+  document.getElementById('brOpenChrome').addEventListener('click', async () => {
+    const r = await brPost('/api/browser/open-chrome', {}, r => 'Opened in ' + r.app + ' - turn on Developer mode');
+    if (r.ok) { brDone[1] = true; loadBrowserUI(); }
+  });
+  document.getElementById('brShowDrag').addEventListener('click', async () => {
+    const r = await brPost('/api/browser/reveal', {}, () => 'Drag the selected "extension" folder onto the chrome://extensions page');
+    if (r.ok) { brDone[2] = true; loadBrowserUI(); }
+  });
+  document.getElementById('brCopyPath').addEventListener('click', async () => {
+    const r = await brPost('/api/browser/copy-path', {}, () => 'Folder path copied - in Chrome: Load unpacked, Cmd+Shift+G, paste');
+    if (r.ok) { brDone[2] = true; loadBrowserUI(); }
+  });
+  document.getElementById('brReveal').addEventListener('click',
+    () => brPost('/api/browser/reveal', {}, r => 'Opened ' + r.dir));
+  document.getElementById('brAuto').addEventListener('change',
+    ev => brPost('/api/browser/autostart', { on: ev.target.checked }));
+  document.getElementById('brConnect').addEventListener('click', async ev => {
+    ev.target.disabled = true;
+    setMsg(settingsMsg, 'Connecting...', '');
+    await brPost('/api/browser/connect', {}, r => 'Connected: ' + r.connected.join(', ') + '. ' + (r.note || ''));
+    ev.target.disabled = false;
+  });
   for (const b of document.querySelectorAll('#setNav button'))
     b.addEventListener('click', () => showPane(b.dataset.pane));
 
@@ -7718,7 +8752,31 @@
   async function loadAgentConnsUI() {
     try { agState = await (await fetch('/api/agents/connections')).json(); } catch { agState = null; }
     renderAgentConnsUI();
+    await loadRooms();
+    const cs = collabSettings || { autoOpenPartners: false, browserBridge: {} };
+    const bb = cs.browserBridge || {};
+    agF('cbAutoOpen').checked = !!cs.autoOpenPartners;
+    agF('bbShow').checked = !!bb.show;
+    agF('bbUrl').value = bb.url || '';
+    agF('bbCmd').value = bb.startCommand || '';
+    agF('bbKeep').checked = !!bb.keepRunning;
   }
+  agF('cbSave').addEventListener('click', async () => {
+    let j = null;
+    try {
+      j = await (await fetch('/api/collab/settings', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoOpenPartners: agF('cbAutoOpen').checked, browserBridge: {
+          show: agF('bbShow').checked, url: agF('bbUrl').value.trim(),
+          startCommand: agF('bbCmd').value.trim(), keepRunning: agF('bbKeep').checked } }) })).json();
+    } catch {}
+    if (!j || !j.ok) { setMsg(settingsMsg, 'Not saved: ' + ((j && j.error) || 'the engine did not answer'), 'bad'); return; }
+    collabSettings = { autoOpenPartners: j.autoOpenPartners, browserBridge: j.browserBridge };
+    agF('bbKeep').checked = !!j.browserBridge.keepRunning;
+    setMsg(settingsMsg, 'Agent collaboration settings saved.', 'good');
+    loadBridge();
+    renderSessions();
+  });
   function renderAgentConnsUI() {
     const list = agF('agConnList');
     const rec = agF('agRecipe');
@@ -7813,6 +8871,7 @@
     agF('agVpsFolder').value = c.vpsFolder || '';
     agF('agVpsFolder').placeholder = c.vpsFolderShown || '/home/you/my-project';
     agF('agLaunch').value = c.launch || '';
+    agF('agCollab').value = c.collab ? JSON.stringify(c.collab, null, 1) : '';
     agF('agResult').textContent = ''; agF('agResult').className = 'ag-result';
     syncAgForm();
     agF('agForm').classList.add('open');
@@ -7835,6 +8894,9 @@
       c.groupBy = agF('agGroup').checked; }
     if (c.kind === 'command') c.command = agF('agCommand').value.trim();
     if (c.kind === 'url') { c.url = agF('agUrl').value.trim(); if (agF('agToken').value) c.token = agF('agToken').value; }
+    const collab = agF('agCollab').value.trim();
+    // Sent as typed when it is not JSON, so the engine can say what is wrong.
+    if (collab) { try { c.collab = JSON.parse(collab); } catch { c.collab = collab; } }
     return c;
   }
   agF('agKind').addEventListener('change', syncAgForm);
@@ -7869,8 +8931,13 @@
   function accountsSkeleton() {
     const list = document.getElementById('setAccounts');
     list.innerHTML = '';
-    const n = (setupState && (setupState.accounts || []).length) || 1;
+    const accs = (setupState && setupState.accounts) || [];
+    const n = accs.filter(a => a.provider !== 'codex').length || 1;
     for (let i = 0; i < n; i++) list.appendChild(el('span', 'skel skel-row'));
+    const cl = document.getElementById('setCodexAccounts');
+    cl.innerHTML = '';
+    const nc = accs.filter(a => a.provider === 'codex').length || 1;
+    for (let i = 0; i < nc; i++) cl.appendChild(el('span', 'skel skel-row'));
   }
 
   let boxAsked = 0;
@@ -8006,11 +9073,16 @@
   // One row per account: who it is signed in as, and what you can do with it.
   // Signing in always happens in an ordinary session, so the panel hands that
   // session to the main window and gets out of the way.
+  const accNameEl = new Map();   // provider:id -> its name element (for rename)
   function renderAccounts(st) {
-    const list = document.getElementById('setAccounts');
-    list.innerHTML = '';
-    const accs = st.accounts || [];
-    for (const a of accs) {
+    const lists = { claude: document.getElementById('setAccounts'),
+                    codex: document.getElementById('setCodexAccounts') };
+    lists.claude.innerHTML = '';
+    lists.codex.innerHTML = '';
+    accNameEl.clear();
+    const all = st.accounts || [];
+    for (const a of all) {
+      const list = lists[a.provider === 'codex' ? 'codex' : 'claude'];
       const row = document.createElement('div');
       row.className = 'row';
       row.style.marginBottom = '6px';
@@ -8021,6 +9093,7 @@
       const nm = document.createElement('div');
       nm.className = 'rname';
       nm.textContent = a.label + (a.main ? '  (main)' : '');
+      accNameEl.set((a.provider || 'claude') + ':' + a.id, nm);
       const note = document.createElement('div');
       note.className = 'rnote';
       note.textContent = a.loggedIn
@@ -8045,13 +9118,21 @@
       row.append(dot, txt, act);
       list.appendChild(row);
     }
-    const full = accs.length >= (st.maxAccounts || 5);
+    const max = st.maxAccounts || 5;
+    const nClaude = all.filter(a => a.provider !== 'codex').length;
+    const nCodex = all.filter(a => a.provider === 'codex').length;
     const add = document.getElementById('setAccAddBtn');
-    add.disabled = full;
-    add.textContent = full ? 'Up to ' + (st.maxAccounts || 5) + ' accounts' : '+ Add account';
+    add.disabled = nClaude >= max;
+    add.textContent = nClaude >= max ? 'Up to ' + max + ' accounts' : '+ Add account';
+    const cx = document.getElementById('setCodexAddBtn');
+    const codexOk = !st.codex || st.codex.installed !== false;
+    document.getElementById('setCodexMissing').style.display = codexOk ? 'none' : '';
+    cx.disabled = !codexOk || nCodex >= max;
+    cx.textContent = nCodex >= max ? 'Up to ' + max + ' Codex accounts' : '+ Add Codex account';
   }
 
-  async function startedSignIn(sid, label) {
+  async function startedSignIn(sid, label, provider) {
+    provider = provider || 'claude';
     settingsSheet.classList.remove('open');
     await refreshSessions();
     if (sid) switchTo(sid);
@@ -8061,7 +9142,8 @@
     const poll = setInterval(async () => {
       if (Date.now() - t0 > 300000) { clearInterval(poll); return; }
       await fetchSetupState(true);
-      const a = (setupState.accounts || []).find(x => x.label === label);
+      const a = (setupState.accounts || []).find(x => x.label === label
+        && (x.provider || 'claude') === provider);
       if (a && a.loggedIn) {
         clearInterval(poll);
         toast(label + ' is signed in as ' + (a.email || 'you') + ' - pick it in "+ New"');
@@ -8071,14 +9153,14 @@
   }
 
   async function signInAccount(a, switching) {
-    const res = await postJSON('/api/setup/login', { switch: switching, account: a.id });
+    const res = await postJSON('/api/setup/login',
+      { switch: switching, account: a.id, provider: a.provider || 'claude' });
     if (!res.ok) { setMsg(settingsMsg, res.error || 'Could not start the sign-in.', 'bad'); return; }
-    startedSignIn(res.sid, a.label);
+    startedSignIn(res.sid, a.label, a.provider);
   }
 
   async function renameAccount(a) {
-    const nm = document.querySelector('#setAccounts .row:nth-child('
-      + ((setupState.accounts || []).indexOf(a) + 1) + ') .rname');
+    const nm = accNameEl.get((a.provider || 'claude') + ':' + a.id);
     if (!nm) return;
     nm.textContent = a.label;
     nm.contentEditable = 'true';
@@ -8092,7 +9174,8 @@
       nm.contentEditable = 'false';
       const v = cleanName(nm.textContent);
       if (commit && v && v !== a.label) {
-        const res = await postJSON('/api/setup/account/rename', { id: a.id, label: v });
+        const res = await postJSON('/api/setup/account/rename',
+          { id: a.id, label: v, provider: a.provider || 'claude' });
         if (!res.ok) setMsg(settingsMsg, res.error || 'Could not rename.', 'bad');
         loadAgents();
       }
@@ -8117,7 +9200,8 @@
       setTimeout(() => { delete b.dataset.armed; b.textContent = 'Remove'; }, 4000);
       return;
     }
-    const res = await postJSON('/api/setup/account/remove', { id: a.id });
+    const res = await postJSON('/api/setup/account/remove',
+      { id: a.id, provider: a.provider || 'claude' });
     if (!res.ok) { setMsg(settingsMsg, res.error || 'Could not remove.', 'bad'); return; }
     await fetchSetupState(true);
     renderAccounts(setupState);
@@ -8145,6 +9229,28 @@
   document.getElementById('setAccCreate').addEventListener('click', createAccount);
   document.getElementById('setAccName').addEventListener('keydown', ev => {
     if (ev.key === 'Enter') { ev.preventDefault(); createAccount(); }
+  });
+
+  document.getElementById('setCodexAddBtn').addEventListener('click', () => {
+    const f = document.getElementById('setCodexAdd');
+    f.classList.toggle('open');
+    if (f.classList.contains('open')) document.getElementById('setCodexName').focus();
+  });
+  const createCodexAccount = async () => {
+    const inp = document.getElementById('setCodexName');
+    const label = inp.value.trim();
+    if (!label) { inp.focus(); return; }
+    const res = await postJSON('/api/setup/account/add', { label, provider: 'codex' });
+    if (!res.ok) { setMsg(settingsMsg, res.error || 'Could not add the account.', 'bad'); return; }
+    inp.value = '';
+    document.getElementById('setCodexAdd').classList.remove('open');
+    loadAgents();
+    if (res.loginError) { setMsg(settingsMsg, res.loginError, 'bad'); return; }
+    startedSignIn(res.sid, res.account.label, 'codex');
+  };
+  document.getElementById('setCodexCreate').addEventListener('click', createCodexAccount);
+  document.getElementById('setCodexName').addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); createCodexAccount(); }
   });
 
   document.getElementById('setVpsToggle').addEventListener('click', () => {
