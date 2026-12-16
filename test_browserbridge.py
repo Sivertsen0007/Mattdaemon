@@ -99,6 +99,9 @@ def main():
         os.makedirs(os.path.join(d, "skills"), exist_ok=True)
         with open(os.path.join(d, "skills", "mine.json"), "w") as f:
             f.write("{}")
+        # The public tree ships no tunnel/ (it is private): a user's key still
+        # lives there, so the test makes the folder as the user would.
+        os.makedirs(os.path.join(d, "tunnel"), exist_ok=True)
         with open(os.path.join(d, "tunnel", "config.json"), "w") as f:
             f.write('{"key":"secret"}')
         check(bb.install().get("changed") is False, "an unchanged app copies nothing")
